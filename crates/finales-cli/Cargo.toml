@@ -1,0 +1,18 @@
+[package]
+name = "finales-cli"
+description = "The `finales` command: database administration, the server, a self-contained demo and simulated tenants."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "finales"
+path = "src/main.rs"
+
+[dependencies]
+finales-core.workspace = true
+finales-schemas.workspace = true
+finales-bpmn.workspace = true
+finales-server.workspace = true
+finales-tenant.workspace = true

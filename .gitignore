@@ -1,0 +1,8 @@
+/target
+/finales-data
+*.swp
+.DS_Store
+__pycache__/
+*.pyc
+/docs/_build
+/docs/reference/http-api.md

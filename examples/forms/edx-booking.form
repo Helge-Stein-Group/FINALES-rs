@@ -1,0 +1,59 @@
+{
+  "type": "default",
+  "id": "edx-booking",
+  "name": "Microscope booking",
+  "components": [
+    {
+      "type": "text",
+      "text": "An EDX map of library **{{parameters.library_id}}** ({{parameters.areas}} areas) is asked for by {{request.asked_by}}. Priority: {{request.priority}}.\n\nBook the microscope in the booking system, then enter the slot here. Whoever asked sees it at once, and it goes on the sheet of the lab."
+    },
+    {
+      "type": "select",
+      "key": "instrument",
+      "label": "Microscope",
+      "validate": {
+        "required": true
+      },
+      "values": [
+        {
+          "label": "SEM-EDX 1",
+          "value": "SEM-EDX 1"
+        },
+        {
+          "label": "SEM-EDX 2",
+          "value": "SEM-EDX 2"
+        }
+      ]
+    },
+    {
+      "type": "datetime",
+      "subtype": "datetime",
+      "key": "booked_from",
+      "dateLabel": "Booked from",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "datetime",
+      "subtype": "datetime",
+      "key": "booked_until",
+      "dateLabel": "Booked until",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "datetime",
+      "subtype": "datetime",
+      "key": "expected_at",
+      "dateLabel": "Result expected",
+      "description": "Leave empty if the result comes with the end of the booking."
+    },
+    {
+      "type": "textfield",
+      "key": "booking_note",
+      "label": "Note for the requester"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "type": "default",
+  "id": "transport-confirmation",
+  "name": "Transport confirmation",
+  "components": [
+    {
+      "type": "text",
+      "text": "Take the sample\n\n**from** {{parameters.origin.address}} {{parameters.origin.detail_1}} {{parameters.origin.detail_2}}\n\n**to** {{parameters.destination.address}} {{parameters.destination.detail_1}} {{parameters.destination.detail_2}}"
+    },
+    {
+      "type": "checkbox",
+      "key": "delivered",
+      "label": "The sample is at its destination",
+      "defaultValue": true
+    },
+    {
+      "type": "textfield",
+      "key": "carrier",
+      "label": "Carried by",
+      "description": "Your name, for the record of the result.",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "key": "remarks",
+      "label": "Remarks",
+      "conditional": {
+        "hide": "= delivered"
+      },
+      "description": "What kept the sample from arriving?",
+      "validate": {
+        "required": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+[package]
+name = "finales-schemas"
+description = "Rust port of FINALES2_schemas: typed quantities and methods that generate the upstream JSON Schemas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+finales-core.workspace = true

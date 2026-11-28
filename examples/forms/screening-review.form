@@ -1,0 +1,21 @@
+{
+  "type": "default",
+  "id": "screening-review",
+  "name": "Screening review",
+  "components": [
+    {
+      "type": "text",
+      "text": "The best of the series has a salt fraction of **{{best.salt}}** and a conductivity of **{{best.kappa}} S/m**.\n\nAll measurements are in the process variable `measurements`."
+    },
+    {
+      "type": "checkbox",
+      "key": "cross_check",
+      "label": "Cross-check the best one by molecular dynamics"
+    },
+    {
+      "type": "textarea",
+      "key": "comment",
+      "label": "Comment"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+# systemd unit for the finales-rs server.
+#
+#   sudo install -m 755 finales /usr/local/bin/finales
+#   sudo useradd --system --home /var/lib/finales --create-home finales
+#   sudo -u finales finales --data-dir /var/lib/finales db init
+#   sudo -u finales finales --data-dir /var/lib/finales db add user <name> --usergroup admin
+#   sudo install -m 644 packaging/finales.service /etc/systemd/system/
+#   sudo systemctl enable --now finales
+#
+# It listens on 127.0.0.1 only; put a reverse proxy with TLS in front
+# (docs/clients.md).
+
+[Unit]
+Description=finales-rs: FINALES broker with a BPMN process engine
+After=network.target
+
+[Service]
+User=finales
+Group=finales
+Environment=FINALES_DATA_DIR=/var/lib/finales
+ExecStart=/usr/local/bin/finales server start --ip 127.0.0.1 --port 13371
+Restart=on-failure
+RestartSec=2
+# The server needs its data directory and nothing else.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/finales
+
+[Install]
+WantedBy=multi-user.target

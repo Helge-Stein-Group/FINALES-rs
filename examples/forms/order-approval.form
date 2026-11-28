@@ -1,0 +1,41 @@
+{
+  "type": "default",
+  "id": "order-approval",
+  "name": "Order approval",
+  "components": [
+    {
+      "type": "text",
+      "text": "**{{volume}} ml** of electrolyte with a salt fraction of {{salt}}, to be delivered to the {{deliver_to}}.\n\nPurpose: {{purpose}}"
+    },
+    {
+      "type": "radio",
+      "key": "decision",
+      "label": "Decision",
+      "validate": {
+        "required": true
+      },
+      "values": [
+        {
+          "label": "Approve",
+          "value": "approve"
+        },
+        {
+          "label": "Reject",
+          "value": "reject"
+        }
+      ]
+    },
+    {
+      "type": "textarea",
+      "key": "reason",
+      "label": "Reason",
+      "description": "The requester will see this.",
+      "validate": {
+        "required": true
+      },
+      "conditional": {
+        "hide": "= decision != \"reject\""
+      }
+    }
+  ]
+}

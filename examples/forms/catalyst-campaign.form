@@ -1,0 +1,124 @@
+{
+  "type": "default",
+  "id": "catalyst-campaign",
+  "name": "Catalyst campaign",
+  "components": [
+    {
+      "type": "text",
+      "text": "Start a campaign to find an active composition. Theory, sputtering, powder synthesis and XRD run by themselves in this demo; EDX and the droplet cell are done by people in their labs."
+    },
+    {
+      "type": "checklist",
+      "key": "elements",
+      "label": "Elements",
+      "defaultValue": [
+        "Pt",
+        "Pd",
+        "Ru"
+      ],
+      "validate": {
+        "required": true
+      },
+      "values": [
+        {
+          "label": "Pt",
+          "value": "Pt"
+        },
+        {
+          "label": "Pd",
+          "value": "Pd"
+        },
+        {
+          "label": "Ru",
+          "value": "Ru"
+        },
+        {
+          "label": "Ir",
+          "value": "Ir"
+        },
+        {
+          "label": "Rh",
+          "value": "Rh"
+        },
+        {
+          "label": "Ni",
+          "value": "Ni"
+        }
+      ]
+    },
+    {
+      "type": "select",
+      "key": "reaction",
+      "label": "Reaction",
+      "defaultValue": "OER",
+      "validate": {
+        "required": true
+      },
+      "values": [
+        {
+          "label": "Oxygen evolution (OER)",
+          "value": "OER"
+        },
+        {
+          "label": "Hydrogen evolution (HER)",
+          "value": "HER"
+        },
+        {
+          "label": "Oxygen reduction (ORR)",
+          "value": "ORR"
+        }
+      ]
+    },
+    {
+      "type": "number",
+      "key": "sputter_budget",
+      "label": "Budget for the thin-film library",
+      "appearance": {
+        "suffixAdorner": "EUR"
+      },
+      "defaultValue": 400,
+      "description": "The sputter labs make offers; the cheapest one within this budget gets the job.",
+      "validate": {
+        "required": true,
+        "min": 0
+      }
+    },
+    {
+      "type": "select",
+      "key": "priority",
+      "label": "Priority of the measurements",
+      "defaultValue": "normal",
+      "validate": {
+        "required": true
+      },
+      "values": [
+        {
+          "label": "Normal",
+          "value": "normal"
+        },
+        {
+          "label": "High",
+          "value": "high"
+        },
+        {
+          "label": "Urgent",
+          "value": "urgent"
+        }
+      ]
+    },
+    {
+      "type": "number",
+      "key": "powder_mass",
+      "label": "Powder for the analysis",
+      "appearance": {
+        "suffixAdorner": "g"
+      },
+      "defaultValue": 2,
+      "validate": {
+        "required": true,
+        "min": 0.5,
+        "max": 20
+      }
+    }
+  ]
+}

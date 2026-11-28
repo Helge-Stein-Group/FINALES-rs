@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd job for the finales-rs server on macOS. Set it up like this
+  (shown with single hyphens because an XML comment cannot hold two in a
+  row; type two before data-dir and usergroup):
+
+    sudo install -m 755 finales /usr/local/bin/finales
+    sudo mkdir -p /usr/local/var/finales
+    sudo finales -data-dir /usr/local/var/finales db init
+    sudo finales -data-dir /usr/local/var/finales db add user NAME -usergroup admin
+    sudo cp packaging/org.finales.server.plist /Library/LaunchDaemons/
+    sudo launchctl load /Library/LaunchDaemons/org.finales.server.plist
+
+  Not tried: this file was written on Linux.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.finales.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/finales</string>
+    <string>--data-dir</string>
+    <string>/usr/local/var/finales</string>
+    <string>server</string>
+    <string>start</string>
+    <string>--ip</string>
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>13371</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/finales/server.log</string>
+</dict>
+</plist>

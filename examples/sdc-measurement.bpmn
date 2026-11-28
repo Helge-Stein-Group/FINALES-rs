@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.1.0">
+  <bpmn:message id="Message_1" name="finales:activity/scanning_droplet_cell" />
+  <bpmn:process id="sdc-measurement" name="Droplet cell measurement" isExecutable="true">
+    <bpmn:documentation>How the Electrochemistry lab serves a request for an activity scan: the scanning droplet cell is booked through the booking tenant, the slot is passed on to the requester, a person runs the scan and uploads it.</bpmn:documentation>
+    <bpmn:startEvent id="asked" name="Activity scan requested">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="asked_message" messageRef="Message_1" />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="book" name="Book the droplet cell">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="booking" />
+          <zeebe:header key="methods" value="calendar" />
+          <zeebe:header key="resultVariable" value="slot" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= &quot;SDC 1&quot;" target="resource" />
+          <zeebe:input source="= 180" target="duration_minutes" />
+          <zeebe:input source="= &quot;Activity scan of &quot; + parameters.library_id" target="purpose" />
+          <zeebe:input source="= tenant.name" target="booked_for" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="tell" name="Record the slot">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.schedule" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="resource" value="= slot.resource" />
+          <zeebe:header key="bookedFrom" value="= slot.booked_from" />
+          <zeebe:header key="bookedUntil" value="= slot.booked_until" />
+          <zeebe:header key="expectedAt" value="= slot.booked_until" />
+          <zeebe:header key="bookingRef" value="= slot.reference" />
+        </zeebe:taskHeaders>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="scan" name="Run the scan and upload">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="sdc-result" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="answer" name="Post the activity">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.result" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= parameters.library_id" target="library_id" />
+          <zeebe:input source="= best_area" target="best_area" />
+          <zeebe:input source="= best_composition" target="best_composition" />
+          <zeebe:input source="= best_overpotential_mV" target="best_overpotential_mV" />
+          <zeebe:input source="= measured_by" target="measured_by" />
+          <zeebe:input source="= get or else(data_files, [])" target="data_files" />
+          <zeebe:input source="= get or else(comment, &quot;&quot;)" target="comment" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:messageEventDefinition id="answer_message" />
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="asked" targetRef="book" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="book" targetRef="tell" />
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="tell" targetRef="scan" />
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="scan" targetRef="answer" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="sdc-measurement">
+      <bpmndi:BPMNShape id="asked_di" bpmnElement="asked">
+        <dc:Bounds x="162" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="book_di" bpmnElement="book">
+        <dc:Bounds x="310" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="tell_di" bpmnElement="tell">
+        <dc:Bounds x="500" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="scan_di" bpmnElement="scan">
+        <dc:Bounds x="690" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="answer_di" bpmnElement="answer">
+        <dc:Bounds x="922" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="198" y="140" />
+        <di:waypoint x="310" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="430" y="140" />
+        <di:waypoint x="500" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="620" y="140" />
+        <di:waypoint x="690" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="810" y="140" />
+        <di:waypoint x="922" y="140" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

@@ -1,0 +1,40 @@
+{
+  "type": "default",
+  "id": "edx-result",
+  "name": "EDX result",
+  "components": [
+    {
+      "type": "text",
+      "text": "Library **{{parameters.library_id}}** on {{instrument}}. Upload the spectra and the composition map; they are kept with the request and go into the archive with it."
+    },
+    {
+      "type": "number",
+      "key": "areas_measured",
+      "label": "Areas measured",
+      "decimalDigits": 0,
+      "validate": {
+        "required": true,
+        "min": 1
+      }
+    },
+    {
+      "type": "textfield",
+      "key": "measured_by",
+      "label": "Measured by",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "filepicker",
+      "key": "data_files",
+      "label": "Spectra and composition map",
+      "multiple": true
+    },
+    {
+      "type": "textarea",
+      "key": "comment",
+      "label": "Comment"
+    }
+  ]
+}

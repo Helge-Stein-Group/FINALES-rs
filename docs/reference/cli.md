@@ -1,0 +1,51 @@
+# Command line
+
+One binary, `finales`, holds the server, the interface and the command
+line. This is what `finales --help` prints.
+
+```text
+finales: the FINALES broker with a BPMN process engine
+
+Usage: finales [--data-dir <dir>] <command>
+
+Database (stop the server first; it holds the store while it runs)
+  db init
+  db add user <username> [--password <password>] [--usergroup <group>]...
+  db add capability --input-filepath <file.json>
+  db add tenant --input-filepath <file.json>
+  db add builtin-capabilities
+  db alter-state deactivate-capability --input-method-name <method>
+                                       [--input-quantity <quantity>] [--yes]
+  db alter-state tenant --input-uuid <uuid> --input-boolean <true|false>
+  db get tenant-uuid [--input-name <name>]
+
+Server
+  server start [--ip 0.0.0.0] [--port 13371]
+               [--result-validation strict|warn|off] [--ui-dir <dir>]
+               [--no-fsync] [--access-log] [--max-file-gib 64]
+      --max-file-gib: the largest file an upload in parts may grow to.
+
+Archiving (stop the server first)
+  export nomad --out <file.zip> [--instance <key>]... [--request <uuid>]...
+               [--all] [--no-units]
+      An upload for NOMAD (FAIRmat): schema, entries, workflows, raw files.
+  export record --instance <key> [--out <file.json>]
+      The complete record of one run: setup and log, enough to replay it.
+
+Trying it out
+  demo [--ip 127.0.0.1] [--port 13371] [--password <password>] [--delay-ms 1500]
+      A server with example processes, forms, people and simulated lab
+      tenants. Keeps everything in memory unless --data-dir is given.
+  tenant simulate --url <http://host:port> --username <administrator>
+                  [--password <password>] [--with-courier] [--delay-ms 1500]
+      Simulated lab tenants for a running finales-rs server.
+  devtest populate-db
+
+The store lives in --data-dir, else in $FINALES_DATA_DIR, else in
+./finales-data. Users in the group "admin" are administrators.
+KEY_DATABASE_DUMP_ENDPOINT_ACCESS opens the database dump endpoint.
+```
+
+The store lives in `--data-dir`, `$FINALES_DATA_DIR` or `./finales-data`.
+Commands under *Database* and *Archiving* open the store themselves, so
+stop the server first.

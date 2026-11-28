@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/finales-core", "crates/finales-schemas", "crates/finales-bpmn", "crates/finales-server", "crates/finales-tenant", "crates/finales-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/BIG-MAP/FINALES2"
+
+[workspace.dependencies]
+finales-core = { path = "crates/finales-core" }
+finales-schemas = { path = "crates/finales-schemas" }
+finales-bpmn = { path = "crates/finales-bpmn" }
+finales-server = { path = "crates/finales-server" }
+finales-tenant = { path = "crates/finales-tenant" }
+
+[profile.release]
+opt-level = 3
+strip = true
+
+# The foundation crate holds the hashing and parsing hot paths. Optimising it
+# in debug builds keeps `cargo test` and `cargo run` usable (PBKDF2 in
+# particular is ~30x slower unoptimised).
+[profile.dev.package.finales-core]
+opt-level = 3

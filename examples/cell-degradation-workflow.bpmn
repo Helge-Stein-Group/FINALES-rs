@@ -1,0 +1,236 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.1.0">
+  <bpmn:message id="Message_1" name="finales:degradationEOL/degradation_workflow" />
+  <bpmn:process id="cell-degradation-workflow" name="Cell degradation workflow" isExecutable="true">
+    <bpmn:documentation>From a battery chemistry to predicted lifetimes: electrolyte, cells, cycling and a degradation model, each requested from whoever provides it. Deployed, this process provides degradationEOL/degradation_workflow.</bpmn:documentation>
+    <bpmn:startEvent id="requested" name="Lifetime requested">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="requested_message" messageRef="Message_1" />
+    </bpmn:startEvent>
+    <bpmn:scriptTask id="plan" name="Plan the batch">
+      <bpmn:extensionElements>
+        <zeebe:script expression="= {cells: 3, cycles: 80, volume: round half up(2 * (3 / 8) * 1.1, 2) + 2}" resultVariable="plan" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:scriptTask>
+    <bpmn:serviceTask id="channels" name="Reserve cycler channels">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="cycling_channel" />
+          <zeebe:header key="methods" value="service" />
+          <zeebe:header key="resultVariable" value="channels" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= plan.cells" target="number_required_channels" />
+          <zeebe:input source="= plan.cycles" target="number_cycles" />
+          <zeebe:input source="= &quot;BIG-MAP-Standard&quot;" target="cycling_protocol" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="free" name="Channels free?" default="Flow_4">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:intermediateCatchEvent id="later" name="Try again in 10 minutes">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="later_timer">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT10M</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="mix" name="Mix the electrolyte">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="electrolyte" />
+          <zeebe:header key="methods" value="flow" />
+          <zeebe:header key="resultVariable" value="electrolyte" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= {formulation: parameters.battery_chemistry.electrolyte}" target="electrolyte" />
+          <zeebe:input source="= plan.volume" target="volume" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="to_assembly" name="Bring it to assembly">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="transport" />
+          <zeebe:header key="methods" value="transport_service" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= electrolyte.electrolyte.location" target="origin" />
+          <zeebe:input source="= {address: &quot;Assembly lab (simulated)&quot;, detail_1: &quot;AutoBASS electrolyte inlet&quot;}" target="destination" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="assemble" name="Assemble the cells">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="cell_assembly" />
+          <zeebe:header key="methods" value="autobass_assembly" />
+          <zeebe:header key="resultVariable" value="assembly" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= {battery_chemistry: context put(parameters.battery_chemistry, &quot;electrolyte&quot;, electrolyte.electrolyte.formulation), electrolyte_volume: 35}" target="cell" />
+          <zeebe:input source="= parameters.cell_info" target="cell_info" />
+          <zeebe:input source="= plan.cells" target="batch_volume" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="to_cycler" name="Bring the cells to the cycler">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="transport" />
+          <zeebe:header key="methods" value="transport_service" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= {address: &quot;Assembly lab (simulated)&quot;, detail_1: &quot;AutoBASS output tray&quot;}" target="origin" />
+          <zeebe:input source="= {address: &quot;Cycling lab (simulated)&quot;}" target="destination" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+      <bpmn:outgoing>Flow_10</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:callActivity id="cells" name="Cycle and predict each cell">
+      <bpmn:extensionElements>
+        <zeebe:calledElement processId="cycle-and-predict-cell" propagateAllChildVariables="false" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= cell" target="cell" />
+          <zeebe:input source="= plan.cycles" target="cycles" />
+          <zeebe:input source="= channels.reservation_id" target="reservation" />
+          <zeebe:output source="= prediction" target="prediction" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_10</bpmn:incoming>
+      <bpmn:outgoing>Flow_11</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="= assembly.batch_output" inputElement="cell" outputCollection="predictions" outputElement="= prediction" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:callActivity>
+    <bpmn:endEvent id="answer" name="Post the lifetimes">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.result" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= {formulation: electrolyte.electrolyte.formulation, internal_reference: request.uuid}" target="run_info" />
+          <zeebe:input source="= predictions" target="degradationEOL" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_11</bpmn:incoming>
+      <bpmn:messageEventDefinition id="answer_message" />
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="requested" targetRef="plan" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="plan" targetRef="channels" />
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="channels" targetRef="free" />
+    <bpmn:sequenceFlow id="Flow_4" name="yes" sourceRef="free" targetRef="mix" />
+    <bpmn:sequenceFlow id="Flow_5" name="no" sourceRef="free" targetRef="later">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= channels.success = false</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="later" targetRef="channels" />
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="mix" targetRef="to_assembly" />
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="to_assembly" targetRef="assemble" />
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="assemble" targetRef="to_cycler" />
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="to_cycler" targetRef="cells" />
+    <bpmn:sequenceFlow id="Flow_11" sourceRef="cells" targetRef="answer" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="cell-degradation-workflow">
+      <bpmndi:BPMNShape id="requested_di" bpmnElement="requested">
+        <dc:Bounds x="162" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="plan_di" bpmnElement="plan">
+        <dc:Bounds x="310" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="channels_di" bpmnElement="channels">
+        <dc:Bounds x="500" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="free_di" bpmnElement="free" isMarkerVisible="true">
+        <dc:Bounds x="725" y="115" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="later_di" bpmnElement="later">
+        <dc:Bounds x="732" y="272" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mix_di" bpmnElement="mix">
+        <dc:Bounds x="880" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="to_assembly_di" bpmnElement="to_assembly">
+        <dc:Bounds x="1070" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="assemble_di" bpmnElement="assemble">
+        <dc:Bounds x="1260" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="to_cycler_di" bpmnElement="to_cycler">
+        <dc:Bounds x="1450" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="cells_di" bpmnElement="cells">
+        <dc:Bounds x="1640" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="answer_di" bpmnElement="answer">
+        <dc:Bounds x="1872" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="198" y="140" />
+        <di:waypoint x="310" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="430" y="140" />
+        <di:waypoint x="500" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="620" y="140" />
+        <di:waypoint x="725" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="775" y="140" />
+        <di:waypoint x="880" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="750" y="165" />
+        <di:waypoint x="750" y="272" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="750" y="308" />
+        <di:waypoint x="750" y="344" />
+        <di:waypoint x="560" y="344" />
+        <di:waypoint x="560" y="180" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="1000" y="140" />
+        <di:waypoint x="1070" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="1190" y="140" />
+        <di:waypoint x="1260" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="1380" y="140" />
+        <di:waypoint x="1450" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_10_di" bpmnElement="Flow_10">
+        <di:waypoint x="1570" y="140" />
+        <di:waypoint x="1640" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_11_di" bpmnElement="Flow_11">
+        <di:waypoint x="1760" y="140" />
+        <di:waypoint x="1872" y="140" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

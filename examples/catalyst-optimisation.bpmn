@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.1.0">
+  <bpmn:process id="catalyst-optimisation" name="Catalyst optimisation campaign" isExecutable="true">
+    <bpmn:documentation>From a composition space to a scaled-up catalyst: theory proposes, a thin-film library is sputtered by whoever makes the best offer, EDX and the droplet cell measure it, the best spot is made as a powder and analysed, and a person decides on the scale-up.</bpmn:documentation>
+    <bpmn:startEvent id="begin" name="Campaign started">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="catalyst-campaign" />
+      </bpmn:extensionElements>
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="theory" name="Rank candidates">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="catalyst_candidates" />
+          <zeebe:header key="methods" value="dft_screening" />
+          <zeebe:header key="resultVariable" value="theory" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= elements" target="elements" />
+          <zeebe:input source="= reaction" target="reaction" />
+          <zeebe:input source="= 3" target="count" />
+          <zeebe:output source="= result.candidates[1]" target="lead" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="sputter" name="Sputter the library">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="thin_film_library" />
+          <zeebe:header key="methods" value="cosputtering" />
+          <zeebe:header key="resultVariable" value="library" />
+          <zeebe:header key="budget" value="= sputter_budget" />
+          <zeebe:header key="award" value="cheapest" />
+          <zeebe:header key="offersFor" value="= get or else(offers_window, &quot;PT8S&quot;)" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= elements" target="elements" />
+          <zeebe:input source="= lead.composition" target="centre" />
+          <zeebe:input source="= 0.2" target="spread" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="edx" name="Map the composition">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="composition" />
+          <zeebe:header key="methods" value="edx" />
+          <zeebe:header key="resultVariable" value="edx" />
+          <zeebe:header key="priority" value="= priority" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= library.library_id" target="library_id" />
+          <zeebe:input source="= library.measurement_areas" target="areas" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="sdc" name="Scan the activity">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="activity" />
+          <zeebe:header key="methods" value="scanning_droplet_cell" />
+          <zeebe:header key="resultVariable" value="sdc" />
+          <zeebe:header key="priority" value="= priority" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= library.library_id" target="library_id" />
+          <zeebe:input source="= reaction" target="reaction" />
+          <zeebe:input source="= edx.areas_measured" target="areas" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="powder" name="Make the powder">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="powder_sample" />
+          <zeebe:header key="methods" value="coprecipitation" />
+          <zeebe:header key="resultVariable" value="powder" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= sdc.best_composition" target="composition" />
+          <zeebe:input source="= powder_mass" target="mass_g" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="xrd" name="Check the phases">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="phase_analysis" />
+          <zeebe:header key="methods" value="xrd" />
+          <zeebe:header key="resultVariable" value="xrd" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= powder.batch_id" target="batch_id" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="decide" name="Decide on the scale-up">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="scale-up-decision" />
+        <zeebe:assignmentDefinition candidateGroups="research" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="go" name="Scale up?" default="Flow_10">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+      <bpmn:outgoing>Flow_10</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="scale" name="Make the batch">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="scale_up" />
+          <zeebe:header key="methods" value="batch_synthesis" />
+          <zeebe:header key="resultVariable" value="batch" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= sdc.best_composition" target="composition" />
+          <zeebe:input source="= scale_up_mass" target="mass_g" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+      <bpmn:outgoing>Flow_11</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="scaled" name="Catalyst scaled up">
+      <bpmn:incoming>Flow_11</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="closed" name="Campaign closed">
+      <bpmn:incoming>Flow_10</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="begin" targetRef="theory" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="theory" targetRef="sputter" />
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="sputter" targetRef="edx" />
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="edx" targetRef="sdc" />
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="sdc" targetRef="powder" />
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="powder" targetRef="xrd" />
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="xrd" targetRef="decide" />
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="decide" targetRef="go" />
+    <bpmn:sequenceFlow id="Flow_9" name="yes" sourceRef="go" targetRef="scale">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= decision = &quot;scale_up&quot;</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_10" name="no" sourceRef="go" targetRef="closed" />
+    <bpmn:sequenceFlow id="Flow_11" sourceRef="scale" targetRef="scaled" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="catalyst-optimisation">
+      <bpmndi:BPMNShape id="begin_di" bpmnElement="begin">
+        <dc:Bounds x="162" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="theory_di" bpmnElement="theory">
+        <dc:Bounds x="310" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sputter_di" bpmnElement="sputter">
+        <dc:Bounds x="500" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="edx_di" bpmnElement="edx">
+        <dc:Bounds x="690" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="sdc_di" bpmnElement="sdc">
+        <dc:Bounds x="880" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="powder_di" bpmnElement="powder">
+        <dc:Bounds x="1070" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="xrd_di" bpmnElement="xrd">
+        <dc:Bounds x="1260" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="decide_di" bpmnElement="decide">
+        <dc:Bounds x="1450" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="go_di" bpmnElement="go" isMarkerVisible="true">
+        <dc:Bounds x="1675" y="115" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="scale_di" bpmnElement="scale">
+        <dc:Bounds x="1830" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="scaled_di" bpmnElement="scaled">
+        <dc:Bounds x="2062" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="closed_di" bpmnElement="closed">
+        <dc:Bounds x="1872" y="272" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="198" y="140" />
+        <di:waypoint x="310" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="430" y="140" />
+        <di:waypoint x="500" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="620" y="140" />
+        <di:waypoint x="690" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="810" y="140" />
+        <di:waypoint x="880" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="1000" y="140" />
+        <di:waypoint x="1070" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="1190" y="140" />
+        <di:waypoint x="1260" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="1380" y="140" />
+        <di:waypoint x="1450" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="1570" y="140" />
+        <di:waypoint x="1675" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="1725" y="140" />
+        <di:waypoint x="1830" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_10_di" bpmnElement="Flow_10">
+        <di:waypoint x="1700" y="165" />
+        <di:waypoint x="1700" y="290" />
+        <di:waypoint x="1872" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_11_di" bpmnElement="Flow_11">
+        <di:waypoint x="1950" y="140" />
+        <di:waypoint x="2062" y="140" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

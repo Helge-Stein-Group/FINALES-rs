@@ -1,0 +1,9 @@
+[package]
+name = "finales-core"
+description = "Zero-dependency foundation for finales-rs: JSON, JSON Schema, FEEL expressions, XML, time and hashing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

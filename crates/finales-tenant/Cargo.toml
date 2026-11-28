@@ -1,0 +1,11 @@
+[package]
+name = "finales-tenant"
+description = "Tenant SDK for finales-rs and FINALES2 servers: HTTP client, the reference tenant loop, and simulated lab tenants."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+finales-core.workspace = true
+finales-schemas.workspace = true

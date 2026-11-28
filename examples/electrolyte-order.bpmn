@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.1.0">
+  <bpmn:process id="electrolyte-order" name="Electrolyte order" isExecutable="true">
+    <bpmn:documentation>A researcher orders an electrolyte. Larger orders need approval; the formulation robot mixes it, lab staff bring it, the requester confirms receipt.</bpmn:documentation>
+    <bpmn:startEvent id="ordered" name="Order placed">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="electrolyte-order" />
+      </bpmn:extensionElements>
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:scriptTask id="formulate" name="Work out the formulation">
+      <bpmn:extensionElements>
+        <zeebe:script expression="= [&#10;  {chemical: {SMILES: &quot;[Li+].F[P-](F)(F)(F)(F)F&quot;, InChIKey: &quot;AXPLOJNSKRXQPA-UHFFFAOYSA-N&quot;}, fraction: salt, fraction_type: &quot;molPerMol&quot;},&#10;  {chemical: {SMILES: &quot;C1COC(=O)O1&quot;, InChIKey: &quot;KMTRUDSVKNLOMY-UHFFFAOYSA-N&quot;}, fraction: round half up(ec * (1 - salt), 4), fraction_type: &quot;molPerMol&quot;},&#10;  {chemical: {SMILES: &quot;CCOC(=O)OC&quot;, InChIKey: &quot;JBTWLSYIZRCDFO-UHFFFAOYSA-N&quot;}, fraction: round half up((1 - ec) * (1 - salt), 4), fraction_type: &quot;molPerMol&quot;}&#10;]" resultVariable="formulation" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:scriptTask>
+    <bpmn:exclusiveGateway id="large" name="More than 10 ml?" default="Flow_4">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="approve" name="Approve the order">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="order-approval" />
+        <zeebe:assignmentDefinition candidateGroups="purchasing" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:boundaryEvent id="remind" name="After 2 days" attachedToRef="approve" cancelActivity="false">
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="remind_timer">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">P2D</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:userTask id="nudge" name="Remind purchasing">
+      <bpmn:extensionElements>
+        <zeebe:assignmentDefinition candidateGroups="research" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="reminded">
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:exclusiveGateway id="approved" name="Approved?" default="Flow_6">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="declined" name="Order declined">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:serviceTask id="mix" name="Mix the electrolyte">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="electrolyte" />
+          <zeebe:header key="methods" value="flow" />
+          <zeebe:header key="resultVariable" value="batch" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= {formulation: formulation}" target="electrolyte" />
+          <zeebe:input source="= volume" target="volume" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:outgoing>Flow_10</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:serviceTask id="deliver" name="Bring it to the requester">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="transport" />
+          <zeebe:header key="methods" value="transport_service" />
+          <zeebe:header key="resultVariable" value="delivery" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= batch.electrolyte.location" target="origin" />
+          <zeebe:input source="= {address: deliver_to}" target="destination" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_10</bpmn:incoming>
+      <bpmn:outgoing>Flow_11</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:userTask id="receive" name="Confirm receipt">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="receipt-confirmation" />
+        <zeebe:assignmentDefinition candidateGroups="research" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_11</bpmn:incoming>
+      <bpmn:outgoing>Flow_12</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="fulfilled" name="Order fulfilled">
+      <bpmn:incoming>Flow_12</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="ordered" targetRef="formulate" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="formulate" targetRef="large" />
+    <bpmn:sequenceFlow id="Flow_3" name="yes" sourceRef="large" targetRef="approve">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= volume &gt; 10</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_4" name="no" sourceRef="large" targetRef="mix" />
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="approve" targetRef="approved" />
+    <bpmn:sequenceFlow id="Flow_6" name="yes" sourceRef="approved" targetRef="mix" />
+    <bpmn:sequenceFlow id="Flow_7" name="no" sourceRef="approved" targetRef="declined">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= decision = &quot;reject&quot;</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="remind" targetRef="nudge" />
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="nudge" targetRef="reminded" />
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="mix" targetRef="deliver" />
+    <bpmn:sequenceFlow id="Flow_11" sourceRef="deliver" targetRef="receive" />
+    <bpmn:sequenceFlow id="Flow_12" sourceRef="receive" targetRef="fulfilled" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="electrolyte-order">
+      <bpmndi:BPMNShape id="ordered_di" bpmnElement="ordered">
+        <dc:Bounds x="162" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="formulate_di" bpmnElement="formulate">
+        <dc:Bounds x="310" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="large_di" bpmnElement="large" isMarkerVisible="true">
+        <dc:Bounds x="535" y="115" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approve_di" bpmnElement="approve">
+        <dc:Bounds x="690" y="250" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="remind_di" bpmnElement="remind">
+        <dc:Bounds x="762" y="312" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="nudge_di" bpmnElement="nudge">
+        <dc:Bounds x="880" y="400" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="reminded_di" bpmnElement="reminded">
+        <dc:Bounds x="1112" y="422" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="approved_di" bpmnElement="approved" isMarkerVisible="true">
+        <dc:Bounds x="915" y="265" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="declined_di" bpmnElement="declined">
+        <dc:Bounds x="1112" y="272" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="mix_di" bpmnElement="mix">
+        <dc:Bounds x="880" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="deliver_di" bpmnElement="deliver">
+        <dc:Bounds x="1070" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="receive_di" bpmnElement="receive">
+        <dc:Bounds x="1260" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="fulfilled_di" bpmnElement="fulfilled">
+        <dc:Bounds x="1492" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="198" y="140" />
+        <di:waypoint x="310" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="430" y="140" />
+        <di:waypoint x="535" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="560" y="165" />
+        <di:waypoint x="560" y="290" />
+        <di:waypoint x="690" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="585" y="140" />
+        <di:waypoint x="880" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="810" y="290" />
+        <di:waypoint x="915" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="940" y="265" />
+        <di:waypoint x="940" y="180" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="965" y="290" />
+        <di:waypoint x="1112" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="780" y="348" />
+        <di:waypoint x="780" y="440" />
+        <di:waypoint x="880" y="440" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_9_di" bpmnElement="Flow_9">
+        <di:waypoint x="1000" y="440" />
+        <di:waypoint x="1112" y="440" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_10_di" bpmnElement="Flow_10">
+        <di:waypoint x="1000" y="140" />
+        <di:waypoint x="1070" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_11_di" bpmnElement="Flow_11">
+        <di:waypoint x="1190" y="140" />
+        <di:waypoint x="1260" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_12_di" bpmnElement="Flow_12">
+        <di:waypoint x="1380" y="140" />
+        <di:waypoint x="1492" y="140" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

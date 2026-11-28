@@ -1,0 +1,60 @@
+{
+  "type": "default",
+  "id": "sdc-result",
+  "name": "Droplet cell result",
+  "components": [
+    {
+      "type": "text",
+      "text": "An activity scan of library **{{parameters.library_id}}** for {{parameters.reaction}} is asked for by {{request.asked_by}}. The droplet cell {{slot.resource}} is booked for you from {{slot.booked_from}} to {{slot.booked_until}} (reference {{slot.reference}})."
+    },
+    {
+      "type": "number",
+      "key": "best_area",
+      "label": "Most active area",
+      "decimalDigits": 0,
+      "validate": {
+        "required": true,
+        "min": 1
+      }
+    },
+    {
+      "type": "textfield",
+      "key": "best_composition",
+      "label": "Its composition",
+      "description": "In at.%, as EDX gave it, e.g. Pt42Pd31Ru27.",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "number",
+      "key": "best_overpotential_mV",
+      "label": "Its overpotential",
+      "appearance": {
+        "suffixAdorner": "mV"
+      },
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "textfield",
+      "key": "measured_by",
+      "label": "Measured by",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "filepicker",
+      "key": "data_files",
+      "label": "Voltammograms",
+      "multiple": true
+    },
+    {
+      "type": "textarea",
+      "key": "comment",
+      "label": "Comment"
+    }
+  ]
+}

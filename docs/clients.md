@@ -1,0 +1,134 @@
+# The interface as an app, and where the server runs
+
+There is one interface: the web interface the server carries with it. It
+installs as an application on desktops and phones, and it can carry your
+name, mark and colour. There is no separate client to keep in step with
+the server: an installed app updates itself the next time it reaches the
+server.
+
+## What the browser needs
+
+Browsers install a site as an app, and let a page record from the
+microphone, only when the site is served over **HTTPS** (or from
+`localhost`). finales-rs speaks plain HTTP, so put it behind a reverse
+proxy that holds the certificate. With Caddy that is two lines:
+
+```
+finales.example.org {
+    reverse_proxy 127.0.0.1:13371
+}
+```
+
+Anything that forwards HTTP works (nginx, Apache, Traefik, an institute's
+gateway). A request body is up to 32 MB (larger files are sent in parts of
+8 MB, see [Fast and large data](transport.md)), and clients hold one request open for up to
+55 seconds at a time to learn of changes, so allow both and turn off
+request and response buffering for `/api/v1/uploads` and
+`/api/v1/attachments`.
+
+Without HTTPS everything except these three things works: installing,
+recording a voice memo inside the page (the device's own recorder is
+offered instead), and starting without the network.
+
+## Installing
+
+| Where | How |
+|---|---|
+| Windows, macOS, Linux with Chrome or Edge | Open the site and press *Install* in the top bar (or the install symbol in the address bar). The app gets its own window and an entry in the Start menu, Launchpad or the applications menu. |
+| macOS with Safari | *File*, *Add to Dock*. |
+| Android with Chrome | Open the site, then *Install* in the top bar or *Add to Home screen* in the browser's menu. |
+| iPhone, iPad | In Safari: *Share*, *Add to Home Screen*. |
+| Firefox on a desktop | Firefox does not install sites. Use the site in a tab, or one of the browsers above. |
+
+In headless Chrome the interface passes Chrome's own check for
+installability and reads its manifest without complaints; that is what
+`scripts/ui_smoke_labs.py` asks at its end. The install itself, and the
+other browsers and systems in the table, were not tried.
+
+An installed app
+
+* opens in its own window, under the name and colour set under *Branding*;
+* starts without the network. What it keeps for that are the files of the
+  interface, never data;
+* offers *Stay signed in (one day)* at sign-in, ticked by default when
+  installed;
+* has *Capture* and *Tasks* as shortcuts on its icon.
+
+### On a lab network without HTTPS
+
+A window of its own without installing: start Chrome or Edge with the
+address as an app, and make that a shortcut.
+
+```
+chrome --app=http://labserver:13371
+```
+
+## Capture: photos, voice memos, notes
+
+*Capture* is the screen for a phone in one hand. *Take photo* opens the
+camera, *Record voice memo* the microphone, *Add files* anything else; a
+note can go with them. Choose what it is about (one of your tasks, a
+request for one of your labs, a running process) or nothing, and file it
+later.
+
+Without reception a capture is kept on the device, in the browser's own
+database, and sent when the server answers again. The screen says how many
+are waiting.
+
+The same controls are under every task, request and process instance
+(*Notes and files*), and a form can have a file field.
+Whatever is attached is in the run's record and in its NOMAD export.
+
+Files are served back so that nothing in them can run in the browser:
+images, audio and video are shown in place, everything else is handed out
+as a download.
+
+## An Android app from the Play Store, or as an APK
+
+An installed site is an app on the phone's home screen. If it has to be an
+APK, to hand out through a store or a device management system, wrap the
+site as a Trusted Web Activity. Nothing in finales-rs has to be rebuilt:
+
+1. Serve the site over HTTPS.
+2. Generate the wrapper from the site's manifest, with
+   [Bubblewrap](https://github.com/GoogleChromeLabs/bubblewrap)
+   (`bubblewrap init --manifest https://finales.example.org/manifest.webmanifest`,
+   then `bubblewrap build`) or with PWABuilder.
+3. Under *Admin*, *Branding*, *Android app*, enter the package name you
+   chose and the SHA-256 fingerprint of the signing certificate. The
+   server then answers `/.well-known/assetlinks.json`, which is what lets
+   the app show the site without the browser's address bar.
+
+This was not done here: it needs the Android SDK and a published address.
+The server's part, the manifest and the asset links statement, is tested.
+
+## Branding
+
+*Admin*, *Branding*: the name (top bar, browser tab, installed app), a line
+and a note for the sign-in page, an accent colour (the page tells you if it
+is too light to read as text), and a mark. `PUT /api/v1/branding` does the
+same. The app icon files are `ui/icons/*.png`; replace them and rebuild to
+change the icon of the installed app (`scripts/make_icons.py` draws the
+default ones).
+
+## Running the server
+
+One binary, `finales`, holds the server, the interface and the command
+line. `packaging/` has service definitions:
+
+* `packaging/finales.service` for systemd,
+* `packaging/org.finales.server.plist` for launchd on macOS,
+* `packaging/windows-service.md` for Windows.
+
+`.github/workflows/release.yml` builds the binary for Linux, macOS and
+Windows when a version tag is pushed. Only the Linux build was made and
+run here. Two things to know for the others:
+
+* On Windows the secret that signs the sign-in tokens is seeded through
+  the standard library's randomness rather than read from the system's
+  generator. For anything beyond trying it out, write a long random line
+  of your own into `secret.key` in the data directory before the first
+  start.
+* The data directory holds everything: `snapshot.json`, `journal.jsonl`,
+  `secret.key` and `blobs/`. Back it up as a whole, with the server
+  stopped or from a file system snapshot.

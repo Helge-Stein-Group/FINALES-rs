@@ -1,0 +1,16 @@
+[package]
+name = "finales-server"
+description = "The finales-rs server: FINALES2-compatible broker, process engine host, HTTP API and web UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+finales-core.workspace = true
+finales-bpmn.workspace = true
+
+[dev-dependencies]
+finales-schemas.workspace = true
+finales-tenant.workspace = true

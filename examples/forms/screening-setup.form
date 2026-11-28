@@ -1,0 +1,71 @@
+{
+  "type": "default",
+  "id": "screening-setup",
+  "name": "Screening setup",
+  "components": [
+    {
+      "type": "text",
+      "text": "One sample is measured for every salt content you tick. The solvent is EC/EMC."
+    },
+    {
+      "type": "checklist",
+      "key": "salt_levels",
+      "label": "Salt fractions to measure",
+      "validate": {
+        "required": true
+      },
+      "defaultValue": [
+        0.06,
+        0.09,
+        0.12
+      ],
+      "values": [
+        {
+          "label": "0.03 mol/mol",
+          "value": 0.03
+        },
+        {
+          "label": "0.06 mol/mol",
+          "value": 0.06
+        },
+        {
+          "label": "0.09 mol/mol",
+          "value": 0.09
+        },
+        {
+          "label": "0.12 mol/mol",
+          "value": 0.12
+        },
+        {
+          "label": "0.15 mol/mol",
+          "value": 0.15
+        }
+      ]
+    },
+    {
+      "type": "number",
+      "key": "ec_share",
+      "label": "EC share of the solvent",
+      "defaultValue": 0.3,
+      "validate": {
+        "required": true,
+        "min": 0,
+        "max": 0.6
+      }
+    },
+    {
+      "type": "number",
+      "key": "celsius",
+      "label": "Temperature",
+      "appearance": {
+        "suffixAdorner": "°C"
+      },
+      "defaultValue": 25,
+      "validate": {
+        "required": true,
+        "min": 15,
+        "max": 45
+      }
+    }
+  ]
+}

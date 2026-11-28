@@ -1,0 +1,437 @@
+{
+ "schema": {
+  "$defs": {
+   "BatteryChemistry": {
+    "description": "A description of the chemistry of a cell.\n    ",
+    "properties": {
+     "electrolyte": {
+      "description": "The definition of the composition of the electrolyte used in the cells, for which the prediction shall be made",
+      "items": {
+       "$ref": "#/$defs/FormulationComponent"
+      },
+      "title": "Electrolyte",
+      "type": "array"
+     },
+     "anode": {
+      "allOf": [
+       {
+        "$ref": "#/$defs/Electrode"
+       }
+      ],
+      "description": "The definition of the anode."
+     },
+     "cathode": {
+      "allOf": [
+       {
+        "$ref": "#/$defs/Electrode"
+       }
+      ],
+      "description": "The definition of the cathode."
+     }
+    },
+    "required": [
+     "electrolyte",
+     "anode",
+     "cathode"
+    ],
+    "title": "BatteryChemistry",
+    "type": "object"
+   },
+   "Chemical": {
+    "description": "Subclass",
+    "properties": {
+     "SMILES": {
+      "description": "A SMILES string representing the chemical.",
+      "title": "Smiles",
+      "type": "string"
+     },
+     "InChIKey": {
+      "description": "The hashed standard International Chemical Identifier of the chemical to ensure machine-readability.",
+      "title": "Inchikey",
+      "type": "string"
+     }
+    },
+    "required": [
+     "SMILES",
+     "InChIKey"
+    ],
+    "title": "Chemical",
+    "type": "object"
+   },
+   "Electrode": {
+    "description": "The definition of an electrode.\n\n    :param BaseModel: _description_\n    :type BaseModel: _type_\n    ",
+    "properties": {
+     "material": {
+      "description": "The description of the composition of the electrode.",
+      "items": {
+       "$ref": "#/$defs/FormulationComponent"
+      },
+      "title": "Material",
+      "type": "array"
+     },
+     "mass_loading": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The capacity per unit area of the electrode. Unit: milliampere_hour / centimeter ** 2",
+      "title": "Mass Loading",
+      "unit": "milliampere_hour / centimeter ** 2"
+     },
+     "size": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The area of the electrode, which is cut to a circular shape.",
+      "title": "Size",
+      "unit": "centimeter ** 2"
+     }
+    },
+    "required": [
+     "material",
+     "mass_loading",
+     "size"
+    ],
+    "title": "Electrode",
+    "type": "object"
+   },
+   "FormulationComponent": {
+    "description": "This class shall be used when referring to chemicals as a component in a formulation.\n    When assembling a formulation based on FormulationComponents, consider, that it\n    might be required to use the same fraction type for all the chemicals.\n    ",
+    "properties": {
+     "chemical": {
+      "allOf": [
+       {
+        "$ref": "#/$defs/Chemical"
+       }
+      ],
+      "description": "The chemical, which shall be described as a component in a solution ."
+     },
+     "fraction": {
+      "description": "The unitless fraction of the chemical in the total of the mixture.",
+      "title": "Fraction",
+      "type": "number"
+     },
+     "fraction_type": {
+      "description": "A string defining, what kind of a fraction is given in the formulation. This can be for example molar fractions, volume fractions, mass fractions,.... At the moment only molar fractions are supported.",
+      "title": "Fraction Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "chemical",
+     "fraction",
+     "fraction_type"
+    ],
+    "title": "FormulationComponent",
+    "type": "object"
+   }
+  },
+  "description": "The parameters used by the following method\n    'degradationEOL' - degradationModel\n\n    :param BaseModel: _description_\n    :type BaseModel: _type_\n    ",
+  "properties": {
+   "chemistry": {
+    "allOf": [
+     {
+      "$ref": "#/$defs/BatteryChemistry"
+     }
+    ],
+    "description": "The description of the chemicals involved in all the battery cell."
+   },
+   "input_cycles": {
+    "anyOf": [
+     {
+      "items": {
+       "type": "number"
+      },
+      "type": "array"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The number of cycles provided as an input to the model.",
+    "title": "Input Cycles"
+   },
+   "average_charging_rate": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The average C-rate used for charging of the cell in the cycles provided as an input. Unit: 1 / hour",
+    "title": "Average Charging Rate",
+    "unit": "1 / hour"
+   },
+   "maximum_charging_rate": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The maximum C-rate used for charging of the cell in the cycles provided as an input. Unit: 1 / hour",
+    "title": "Maximum Charging Rate",
+    "unit": "1 / hour"
+   },
+   "minimum_charging_rate": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The minimum C-rate used for charging of the cell in the cycles provided as an input. Unit: 1 / hour",
+    "title": "Minimum Charging Rate",
+    "unit": "1 / hour"
+   },
+   "delta_coulombic_efficiency": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The difference in coulombic efficiency between cycle x and 10.",
+    "title": "Delta Coulombic Efficiency"
+   },
+   "voltage_gap_charge_discharge": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The difference of the voltage gap between charge and discharge between cycle x and 10. Unit: volt",
+    "title": "Voltage Gap Charge Discharge",
+    "unit": "volt"
+   },
+   "capacity_vector_variance": {
+    "anyOf": [
+     {
+      "type": "number"
+     },
+     {
+      "type": "null"
+     }
+    ],
+    "description": "The variance of the difference between the Q(V) curves between cycle x and 10.",
+    "title": "Capacity Vector Variance"
+   }
+  },
+  "required": [
+   "chemistry",
+   "input_cycles",
+   "average_charging_rate",
+   "maximum_charging_rate",
+   "minimum_charging_rate",
+   "delta_coulombic_efficiency",
+   "voltage_gap_charge_discharge",
+   "capacity_vector_variance"
+  ],
+  "title": "DegradationModelInput",
+  "type": "object"
+ },
+ "definitions": {
+  "BatteryChemistry": {
+   "description": "A description of the chemistry of a cell.\n    ",
+   "properties": {
+    "electrolyte": {
+     "description": "The definition of the composition of the electrolyte used in the cells, for which the prediction shall be made",
+     "items": {
+      "$ref": "#/$defs/FormulationComponent"
+     },
+     "title": "Electrolyte",
+     "type": "array"
+    },
+    "anode": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/Electrode"
+      }
+     ],
+     "description": "The definition of the anode."
+    },
+    "cathode": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/Electrode"
+      }
+     ],
+     "description": "The definition of the cathode."
+    }
+   },
+   "required": [
+    "electrolyte",
+    "anode",
+    "cathode"
+   ],
+   "title": "BatteryChemistry",
+   "type": "object"
+  },
+  "Chemical": {
+   "description": "Subclass",
+   "properties": {
+    "SMILES": {
+     "description": "A SMILES string representing the chemical.",
+     "title": "Smiles",
+     "type": "string"
+    },
+    "InChIKey": {
+     "description": "The hashed standard International Chemical Identifier of the chemical to ensure machine-readability.",
+     "title": "Inchikey",
+     "type": "string"
+    }
+   },
+   "required": [
+    "SMILES",
+    "InChIKey"
+   ],
+   "title": "Chemical",
+   "type": "object"
+  },
+  "Electrode": {
+   "description": "The definition of an electrode.\n\n    :param BaseModel: _description_\n    :type BaseModel: _type_\n    ",
+   "properties": {
+    "material": {
+     "description": "The description of the composition of the electrode.",
+     "items": {
+      "$ref": "#/$defs/FormulationComponent"
+     },
+     "title": "Material",
+     "type": "array"
+    },
+    "mass_loading": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The capacity per unit area of the electrode. Unit: milliampere_hour / centimeter ** 2",
+     "title": "Mass Loading",
+     "unit": "milliampere_hour / centimeter ** 2"
+    },
+    "size": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The area of the electrode, which is cut to a circular shape.",
+     "title": "Size",
+     "unit": "centimeter ** 2"
+    }
+   },
+   "required": [
+    "material",
+    "mass_loading",
+    "size"
+   ],
+   "title": "Electrode",
+   "type": "object"
+  },
+  "FormulationComponent": {
+   "description": "This class shall be used when referring to chemicals as a component in a formulation.\n    When assembling a formulation based on FormulationComponents, consider, that it\n    might be required to use the same fraction type for all the chemicals.\n    ",
+   "properties": {
+    "chemical": {
+     "allOf": [
+      {
+       "$ref": "#/$defs/Chemical"
+      }
+     ],
+     "description": "The chemical, which shall be described as a component in a solution ."
+    },
+    "fraction": {
+     "description": "The unitless fraction of the chemical in the total of the mixture.",
+     "title": "Fraction",
+     "type": "number"
+    },
+    "fraction_type": {
+     "description": "A string defining, what kind of a fraction is given in the formulation. This can be for example molar fractions, volume fractions, mass fractions,.... At the moment only molar fractions are supported.",
+     "title": "Fraction Type",
+     "type": "string"
+    }
+   },
+   "required": [
+    "chemical",
+    "fraction",
+    "fraction_type"
+   ],
+   "title": "FormulationComponent",
+   "type": "object"
+  }
+ },
+ "expected": {
+  "chemistry": {
+   "electrolyte": [
+    {
+     "chemical": {
+      "SMILES": "required, str",
+      "InChIKey": "required, str"
+     },
+     "fraction": "required, float",
+     "fraction_type": "required, str"
+    }
+   ],
+   "anode": {
+    "material": [
+     {
+      "chemical": {
+       "SMILES": "required, str",
+       "InChIKey": "required, str"
+      },
+      "fraction": "required, float",
+      "fraction_type": "required, str"
+     }
+    ],
+    "mass_loading": "optional, float",
+    "size": "optional, float"
+   },
+   "cathode": {
+    "material": [
+     {
+      "chemical": {
+       "SMILES": "required, str",
+       "InChIKey": "required, str"
+      },
+      "fraction": "required, float",
+      "fraction_type": "required, str"
+     }
+    ],
+    "mass_loading": "optional, float",
+    "size": "optional, float"
+   }
+  },
+  "input_cycles": "optional, ['required, float']",
+  "average_charging_rate": "optional, float",
+  "maximum_charging_rate": "optional, float",
+  "minimum_charging_rate": "optional, float",
+  "delta_coulombic_efficiency": "optional, float",
+  "voltage_gap_charge_discharge": "optional, float",
+  "capacity_vector_variance": "optional, float"
+ }
+}

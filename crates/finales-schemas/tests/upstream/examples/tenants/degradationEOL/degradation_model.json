@@ -1,0 +1,119 @@
+{
+    "name": "EOF_tenant",
+    "limitations": [
+      {
+        "quantity": "degradationEOL",
+        "method": "degradation_model",
+        "limitations": {
+          "anyOf": [
+            {
+              "battery_chemistry": {
+                "electrolyte": [
+                  [
+                    {
+                      "chemical": {
+                        "SMILES": "C1COC(=O)O1",
+                        "InChIKey": "KMTRUDSVKNLOMY-UHFFFAOYSA-N"
+                      },
+                      "fraction": [
+                        {
+                          "min": 0.0,
+                          "max": 1.0
+                        }
+                      ],
+                      "fraction_type": [
+                        "molPerMol"
+                      ]
+                    },
+                    {
+                      "chemical": {
+                        "SMILES": "[Li+].F[P-](F)(F)(F)(F)F",
+                        "InChIKey": "AXPLOJNSKRXQPA-UHFFFAOYSA-N"
+                      },
+                      "fraction": [
+                        {
+                          "min": 0.0,
+                          "max": 1.0
+                        }
+                      ],
+                      "fraction_type": [
+                        "molPerMol"
+                      ]
+                    },
+                    {
+                      "chemical": {
+                        "SMILES": "CCOC(=O)OC",
+                        "InChIKey": "JBTWLSYIZRCDFO-UHFFFAOYSA-N"
+                      },
+                      "fraction": [
+                        {
+                          "min": 0.0,
+                          "max": 1.0
+                        }
+                      ],
+                      "fraction_type": [
+                        "molPerMol"
+                      ]
+                    }
+                  ]
+                ],
+                "anode": {
+                  "material": [],
+                  "mass_loading": []
+                },
+                "cathode": {
+                  "material": [],
+                  "mass_loading": []
+                }
+              },
+              "input_cycles": [
+                [
+                  {
+                    "min": 0.0,
+                    "max": 5.0
+                  }
+                ]
+              ],
+              "average_charging_rate": [
+                {
+                  "min": 0.1,
+                  "max": 1.0
+                }
+              ],
+              "maximum_charging_rate": [
+                {
+                  "min": 1.0,
+                  "max": 1.0
+                }
+              ],
+              "minimum_charging_rate": [
+                {
+                  "min": 0.1,
+                  "max": 0.1
+                }
+              ],
+              "delta_coulombic_efficiency": [
+                {
+                  "min": -1.0,
+                  "max": 1.0
+                }
+              ],
+              "voltage_gap_charge_discharge": [
+                {
+                  "min": 0.0,
+                  "max": 1.0
+                }
+              ],
+              "capacity_vector_variance": [
+                {
+                  "min": -150.0,
+                  "max": 0.0
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "contact_person": "['DTU-LR']"
+  }

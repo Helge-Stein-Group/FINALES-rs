@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.1.0">
+  <bpmn:process id="conductivity-screening" name="Conductivity screening" isExecutable="true">
+    <bpmn:documentation>Measures the conductivity of a series of electrolytes that differ in salt content, picks the best and asks a researcher whether to cross-check it by molecular dynamics.</bpmn:documentation>
+    <bpmn:startEvent id="planned" name="Campaign set up">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="screening-setup" />
+      </bpmn:extensionElements>
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:scriptTask id="samples" name="Plan the samples">
+      <bpmn:extensionElements>
+        <zeebe:script expression="= for s in salt_levels return [&#10;  {chemical: {SMILES: &quot;[Li+].F[P-](F)(F)(F)(F)F&quot;, InChIKey: &quot;AXPLOJNSKRXQPA-UHFFFAOYSA-N&quot;}, fraction: s, fraction_type: &quot;molPerMol&quot;},&#10;  {chemical: {SMILES: &quot;C1COC(=O)O1&quot;, InChIKey: &quot;KMTRUDSVKNLOMY-UHFFFAOYSA-N&quot;}, fraction: round half up(ec_share * (1 - s), 4), fraction_type: &quot;molPerMol&quot;},&#10;  {chemical: {SMILES: &quot;CCOC(=O)OC&quot;, InChIKey: &quot;JBTWLSYIZRCDFO-UHFFFAOYSA-N&quot;}, fraction: round half up((1 - ec_share) * (1 - s), 4), fraction_type: &quot;molPerMol&quot;}&#10;]" resultVariable="samples" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:scriptTask>
+    <bpmn:serviceTask id="measure" name="Measure conductivity">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="conductivity" />
+          <zeebe:header key="methods" value="two_electrode" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= formulation" target="formulation" />
+          <zeebe:input source="= 273.15 + celsius" target="temperature" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+      <bpmn:multiInstanceLoopCharacteristics>
+        <bpmn:extensionElements>
+          <zeebe:loopCharacteristics inputCollection="= samples" inputElement="formulation" outputCollection="measurements" outputElement="= {salt: formulation[1].fraction, formulation: formulation, kappa: round half up(mean(result.conductivity.values), 4)}" />
+        </bpmn:extensionElements>
+      </bpmn:multiInstanceLoopCharacteristics>
+    </bpmn:serviceTask>
+    <bpmn:scriptTask id="best" name="Pick the best">
+      <bpmn:extensionElements>
+        <zeebe:script expression="= measurements[item.kappa = max(measurements.kappa)][1]" resultVariable="best" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+    </bpmn:scriptTask>
+    <bpmn:userTask id="review" name="Review the result">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="screening-review" />
+        <zeebe:assignmentDefinition candidateGroups="research" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="check" name="Cross-check?" default="Flow_6">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="simulate" name="Simulate the best one">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.request" />
+        <zeebe:taskHeaders>
+          <zeebe:header key="quantity" value="conductivity" />
+          <zeebe:header key="methods" value="molecular_dynamics" />
+          <zeebe:header key="resultVariable" value="simulation" />
+        </zeebe:taskHeaders>
+        <zeebe:ioMapping>
+          <zeebe:input source="= best.formulation" target="formulation" />
+          <zeebe:input source="= 273.15 + celsius" target="temperature" />
+          <zeebe:output source="= result.conductivity.values[1]" target="best.kappa_simulated" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="done" name="Screening complete">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="planned" targetRef="samples" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="samples" targetRef="measure" />
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="measure" targetRef="best" />
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="best" targetRef="review" />
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="review" targetRef="check" />
+    <bpmn:sequenceFlow id="Flow_6" name="no" sourceRef="check" targetRef="done" />
+    <bpmn:sequenceFlow id="Flow_7" name="yes" sourceRef="check" targetRef="simulate">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= cross_check</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="simulate" targetRef="done" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="conductivity-screening">
+      <bpmndi:BPMNShape id="planned_di" bpmnElement="planned">
+        <dc:Bounds x="162" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="samples_di" bpmnElement="samples">
+        <dc:Bounds x="310" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="measure_di" bpmnElement="measure">
+        <dc:Bounds x="500" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="best_di" bpmnElement="best">
+        <dc:Bounds x="690" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="review_di" bpmnElement="review">
+        <dc:Bounds x="880" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="check_di" bpmnElement="check" isMarkerVisible="true">
+        <dc:Bounds x="1105" y="115" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="simulate_di" bpmnElement="simulate">
+        <dc:Bounds x="1260" y="250" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="done_di" bpmnElement="done">
+        <dc:Bounds x="1492" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="198" y="140" />
+        <di:waypoint x="310" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="430" y="140" />
+        <di:waypoint x="500" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
+        <di:waypoint x="620" y="140" />
+        <di:waypoint x="690" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
+        <di:waypoint x="810" y="140" />
+        <di:waypoint x="880" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
+        <di:waypoint x="1000" y="140" />
+        <di:waypoint x="1105" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
+        <di:waypoint x="1155" y="140" />
+        <di:waypoint x="1492" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="1130" y="165" />
+        <di:waypoint x="1130" y="290" />
+        <di:waypoint x="1260" y="290" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_8_di" bpmnElement="Flow_8">
+        <di:waypoint x="1380" y="290" />
+        <di:waypoint x="1436" y="290" />
+        <di:waypoint x="1436" y="140" />
+        <di:waypoint x="1492" y="140" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

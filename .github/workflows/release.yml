@@ -1,0 +1,51 @@
+name: Release
+
+# Builds the `finales` binary for Linux, macOS and Windows when a version
+# tag is pushed, and attaches the archives to a draft release.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: finales
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            binary: finales
+          - os: macos-13
+            target: x86_64-apple-darwin
+            binary: finales
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: finales.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release -p finales-cli --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          name="finales-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$name"
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" README.md LICENSE NOTICE.md "$name/"
+          cp -r docs packaging examples clients "$name/"
+          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            finales-*.tar.gz
+            finales-*.zip

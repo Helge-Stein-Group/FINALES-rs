@@ -1,0 +1,24 @@
+{
+  "type": "default",
+  "id": "receipt-confirmation",
+  "name": "Receipt confirmation",
+  "components": [
+    {
+      "type": "text",
+      "text": "The electrolyte should now be at the {{deliver_to}}: {{batch.electrolyte.volume}} ml, run {{batch.run_info.internal_reference}}."
+    },
+    {
+      "type": "checkbox",
+      "key": "received",
+      "label": "I have received it",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "textarea",
+      "key": "remarks",
+      "label": "Remarks"
+    }
+  ]
+}

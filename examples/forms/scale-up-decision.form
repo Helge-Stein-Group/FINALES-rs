@@ -1,0 +1,51 @@
+{
+  "type": "default",
+  "id": "scale-up-decision",
+  "name": "Scale-up decision",
+  "components": [
+    {
+      "type": "text",
+      "text": "The most active spot of library **{{library.library_id}}** is **{{sdc.best_composition}}** at {{sdc.best_overpotential_mV}} mV (area {{sdc.best_area}}). Theory had predicted {{lead.formula}} at {{lead.predicted_overpotential_mV}} mV.\n\nThe powder {{powder.batch_id}} shows: {{xrd.phases}}."
+    },
+    {
+      "type": "radio",
+      "key": "decision",
+      "label": "What now?",
+      "validate": {
+        "required": true
+      },
+      "values": [
+        {
+          "label": "Scale it up",
+          "value": "scale_up"
+        },
+        {
+          "label": "Close the campaign",
+          "value": "stop"
+        }
+      ]
+    },
+    {
+      "type": "number",
+      "key": "scale_up_mass",
+      "label": "Batch size",
+      "appearance": {
+        "suffixAdorner": "g"
+      },
+      "defaultValue": 50,
+      "conditional": {
+        "hide": "= decision != \"scale_up\""
+      },
+      "validate": {
+        "required": true,
+        "min": 5,
+        "max": 5000
+      }
+    },
+    {
+      "type": "textarea",
+      "key": "decision_notes",
+      "label": "Why"
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "type": "default",
+  "id": "visual-inspection",
+  "name": "Visual inspection",
+  "components": [
+    {
+      "type": "text",
+      "text": "**Look at:** {{parameters.items}}\n\n**Look for:** {{parameters.look_for}}"
+    },
+    {
+      "type": "checkbox",
+      "key": "passed",
+      "label": "Everything is as it should be",
+      "defaultValue": false
+    },
+    {
+      "type": "textarea",
+      "key": "observations",
+      "label": "What you saw",
+      "conditional": {
+        "hide": "= passed"
+      },
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "textfield",
+      "key": "inspected_by",
+      "label": "Inspected by",
+      "validate": {
+        "required": true
+      }
+    },
+    {
+      "type": "filepicker",
+      "key": "photos",
+      "label": "Photos",
+      "multiple": true,
+      "accept": "image/*"
+    }
+  ]
+}

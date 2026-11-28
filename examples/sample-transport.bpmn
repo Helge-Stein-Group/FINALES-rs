@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.1.0">
+  <bpmn:message id="Message_1" name="finales:transport/transport_service" />
+  <bpmn:process id="sample-transport" name="Sample transport" isExecutable="true">
+    <bpmn:documentation>Lab staff move a sample from one place to another. Deployed, this process provides transport/transport_service: any tenant or process that requests a transport gets a person to do it.</bpmn:documentation>
+    <bpmn:startEvent id="requested" name="Transport requested">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="requested_message" messageRef="Message_1" />
+    </bpmn:startEvent>
+    <bpmn:userTask id="carry" name="Carry the sample">
+      <bpmn:extensionElements>
+        <zeebe:formDefinition formId="transport-confirmation" />
+        <zeebe:assignmentDefinition candidateGroups="lab" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="report" name="Report where it is">
+      <bpmn:extensionElements>
+        <zeebe:taskDefinition type="finales.result" />
+        <zeebe:ioMapping>
+          <zeebe:input source="= delivered" target="success" />
+          <zeebe:input source="= if delivered then parameters.destination else parameters.origin" target="actual_new_location" />
+          <zeebe:input source="= carrier" target="executant" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:messageEventDefinition id="report_message" />
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="requested" targetRef="carry" />
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="carry" targetRef="report" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="sample-transport">
+      <bpmndi:BPMNShape id="requested_di" bpmnElement="requested">
+        <dc:Bounds x="162" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="carry_di" bpmnElement="carry">
+        <dc:Bounds x="310" y="100" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="report_di" bpmnElement="report">
+        <dc:Bounds x="542" y="122" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
+        <di:waypoint x="198" y="140" />
+        <di:waypoint x="310" y="140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
+        <di:waypoint x="430" y="140" />
+        <di:waypoint x="542" y="140" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

@@ -1,0 +1,76 @@
+{
+  "type": "default",
+  "id": "electrolyte-order",
+  "name": "Electrolyte order",
+  "components": [
+    {
+      "type": "text",
+      "text": "Order LiPF6 in EC/EMC from the formulation robot. Orders above 10 ml go to purchasing for approval."
+    },
+    {
+      "type": "number",
+      "key": "salt",
+      "label": "Salt fraction",
+      "description": "Mole fraction of LiPF6, between 0.02 and 0.15.",
+      "defaultValue": 0.09,
+      "validate": {
+        "required": true,
+        "min": 0.02,
+        "max": 0.15
+      }
+    },
+    {
+      "type": "number",
+      "key": "ec",
+      "label": "EC share of the solvent",
+      "description": "Mole fraction of EC among the solvents, up to 0.6. The rest is EMC.",
+      "defaultValue": 0.3,
+      "validate": {
+        "required": true,
+        "min": 0,
+        "max": 0.6
+      }
+    },
+    {
+      "type": "number",
+      "key": "volume",
+      "label": "Volume",
+      "appearance": {
+        "suffixAdorner": "ml"
+      },
+      "defaultValue": 5,
+      "validate": {
+        "required": true,
+        "min": 0.5,
+        "max": 20
+      }
+    },
+    {
+      "type": "select",
+      "key": "deliver_to",
+      "label": "Deliver to",
+      "validate": {
+        "required": true
+      },
+      "values": [
+        {
+          "label": "Assembly lab",
+          "value": "Assembly lab"
+        },
+        {
+          "label": "Characterisation lab",
+          "value": "Characterisation lab"
+        },
+        {
+          "label": "Cycling lab",
+          "value": "Cycling lab"
+        }
+      ]
+    },
+    {
+      "type": "textarea",
+      "key": "purpose",
+      "label": "What is it for?"
+    }
+  ]
+}

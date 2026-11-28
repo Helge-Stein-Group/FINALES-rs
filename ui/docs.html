@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>HTTP API · finales</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/css/base.css">
+<link rel="stylesheet" href="/assets/css/views.css">
+</head>
+<body>
+<header class="topbar"><a class="wordmark" href="/">finales</a><nav class="mainnav" aria-label="Main"><a href="/">Back to the application</a></nav></header>
+<main class="stack">
+<header class="pagehead"><div><h1>HTTP API</h1>
+<p>Everything the web interface does, it does through these routes. Send <code>Authorization: Bearer &lt;token&gt;</code> with every call but the first. Bodies and answers are JSON; errors carry a <code>detail</code>. A trailing slash is optional.</p></div></header>
+<section><div class="sectionhead"><h2>FINALES2 routes</h2></div>
+<p class="muted prose">The routes of the original FINALES2 server, with the same bodies and answers, so that existing tenants keep working.</p>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>POST</code></td><td><code>/user_management/authenticate</code></td><td>Sign in. Form fields <code>username</code> and <code>password</code> (OAuth2 password form) or the same as JSON. Returns <code>{access_token, token_type}</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/</code></td><td>A greeting; answers only when signed in.</td></tr>
+<tr><td><code>GET</code></td><td><code>/test</code></td><td>The signed-in user.</td></tr>
+<tr><td><code>GET</code></td><td><code>/capabilities/</code></td><td>Capabilities with their schemas. <code>currently_available</code> (default true) limits the list to what an active tenant or a deployed process offers.</td></tr>
+<tr><td><code>GET</code></td><td><code>/capabilities/templates/</code></td><td>Fill-in templates for requests and results. Optional <code>quantity</code>, <code>method</code>, <code>currently_available</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/limitations/</code></td><td>The limitations of the tenants, grouped by capability.</td></tr>
+<tr><td><code>GET</code></td><td><code>/tenants/</code></td><td>The registered tenants.</td></tr>
+<tr><td><code>POST</code></td><td><code>/requests/</code></td><td>Post a request: <code>{quantity, methods, parameters: {method: {…}}, tenant_uuid}</code>. Returns its id. Optional, beyond FINALES2: <code>priority</code> (low, normal, high, urgent), <code>budget</code> (a number or <code>{amount, currency}</code>), <code>needed_by</code>, <code>allocation</code> (first, offers), <code>award</code> (manual, cheapest, earliest), <code>offers_for</code> (a duration such as <code>PT10M</code>), <code>qos</code> (standard, critical_latency, large_files).</td></tr>
+<tr><td><code>GET</code></td><td><code>/requests/{id}</code></td><td>One request.</td></tr>
+<tr><td><code>GET</code></td><td><code>/pending_requests/</code></td><td>Requests waiting to be reserved, the most urgent first, then the oldest. Optional <code>quantity</code>, <code>method</code>. Requests that ask for offers are not listed; see the market below.</td></tr>
+<tr><td><code>GET</code></td><td><code>/all_requests/</code></td><td>Every request.</td></tr>
+<tr><td><code>POST</code></td><td><code>/requests/{id}/update_status/</code></td><td>Query: <code>request_id</code>, <code>new_status</code> (pending, reserved, retracted), <code>status_change_message</code>.</td></tr>
+<tr><td><code>POST</code></td><td><code>/results/</code></td><td>Post a result: <code>{data, quantity, method: [one], parameters, tenant_uuid, request_uuid}</code>. Returns its id.</td></tr>
+<tr><td><code>POST</code></td><td><code>/results/post_unsolicited_result/</code></td><td>Post a result nobody asked for; a request is created for it.</td></tr>
+<tr><td><code>GET</code></td><td><code>/results/{id}</code></td><td>One result.</td></tr>
+<tr><td><code>GET</code></td><td><code>/results_requested/{request_id}</code></td><td>The result of a request, or <code>null</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/results_requested/</code></td><td>All results. Optional <code>quantity</code>, <code>method</code>.</td></tr>
+<tr><td><code>POST</code></td><td><code>/results/{id}/update_status/</code></td><td>Query: <code>result_id</code>, <code>new_status</code> (deleted, amended), <code>status_change_message</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/database_dump/{key}</code></td><td>Everything but the accounts, as JSON. Closed unless the server was started with <code>KEY_DATABASE_DUMP_ENDPOINT_ACCESS</code>.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Session</h2></div>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/me</code></td><td>The signed-in user, with groups and tenants.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/me/password</code></td><td><code>{current, new}</code></td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/changes</code></td><td>Long poll. <code>since</code> (a sequence number) and <code>wait</code> (seconds); answers <code>{seq, topics}</code> when data changed. With <code>topics=requests,offers</code> only changes to those tables end the wait: this is how a tenant learns of a request at once.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/overview</code></td><td>Counts, what needs attention, recent activity.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Processes</h2></div>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/processes</code></td><td>One row per process: draft, deployed version, instance counts.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/definitions</code></td><td>Deploy a BPMN file: <code>{xml}</code>, or the XML itself with an XML content type. 422 with <code>problems</code> when it cannot be deployed.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/definitions/{key}</code></td><td>A deployed version with its XML, versions and start form.</td></tr>
+<tr><td><code>GET, POST</code></td><td><code>/api/v1/models</code></td><td>Drafts. POST <code>{name}</code> for a blank one or <code>{xml}</code> to import.</td></tr>
+<tr><td><code>GET, PUT, DELETE</code></td><td><code>/api/v1/models/{id}</code></td><td>One draft; PUT <code>{xml}</code> saves it in any state.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/models/{id}/deploy</code></td><td>Deploy the draft.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/models/lint</code></td><td><code>{xml}</code>; answers the problems found, against what is registered here.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Instances</h2></div>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>POST</code></td><td><code>/api/v1/instances</code></td><td>Start: <code>{process_id | definition_key, variables, business_key}</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/instances</code></td><td>Filter with <code>process_id</code>, <code>definition_key</code>, <code>state</code> (active, incident, completed, canceled); <code>limit</code>, <code>offset</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/instances/{key}</code></td><td>State, tokens, variables, history, requests, tasks, incidents, called processes.</td></tr>
+<tr><td><code>PATCH</code></td><td><code>/api/v1/instances/{key}/variables</code></td><td><code>{variables}</code>; null removes one.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/instances/{key}/cancel</code></td><td>Optional <code>{reason}</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/incidents</code></td><td>Open incidents (<code>open=false</code> for all).</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/incidents/{key}/retry</code></td><td>Try the stopped step again.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/messages</code></td><td>Publish a message: <code>{name, correlation_key, variables}</code>.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Tasks and forms</h2></div>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/tasks</code></td><td><code>view</code>: mine, available, open, done. Optional <code>instance</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/tasks/{key}</code></td><td>A task with its form and the variables the form sees.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/tasks/{key}/claim · unclaim · complete</code></td><td>Complete takes <code>{variables}</code>, validated against the task's form.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/forms</code></td><td>The forms.</td></tr>
+<tr><td><code>GET, PUT, DELETE</code></td><td><code>/api/v1/forms/{id}</code></td><td>PUT <code>{name, schema}</code>; the schema is a form-js document.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/forms/evaluate</code></td><td><code>{form | form_id | task, data, context}</code>; answers hidden fields and violations.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/forms/generate</code></td><td>The forms a tenant spec gives: <code>{tenant_uuid}</code>, or a spec that is not registered, <code>{name, limitations}</code>. Optionally only <code>quantity</code>, <code>method</code>, <code>purpose</code> (<code>request</code> or <code>result</code>). Answers <code>{forms, unknown}</code>; each form has a suggested <code>id</code>, its <code>schema</code> and <code>notes</code>. Nothing is stored: <code>PUT</code> the one you want.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/tenants/{uuid}/forms</code></td><td>The same for a registered tenant, with <code>saved</code> for each form that is stored under its suggested id.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/feel/evaluate</code></td><td><code>{expression, context}</code>; answers <code>{value}</code> or <code>{error, position}</code>.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Requests for people</h2></div>
+<p class="muted prose">A tenant of the kind <code>human</code> is served by its members. They answer with the ordinary <code>POST /results/</code>, using the tenant's id.</p>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/work</code></td><td>Open requests that one of your human tenants can answer, the most urgent first, with parameters, instructions, who has taken them and your tenant's offer. What a tenant serves with a process of its own is not here: it arrives as tasks.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/work/{request}</code></td><td>One of them, with the tenant's form for it (<code>form</code>) and the variables the form sees (<code>context</code>).</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/work/{request}/take</code></td><td>Take the request yourself. Optional <code>{tenant_uuid}</code> when you belong to several that could.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/work/{request}/release</code></td><td>Give it back. A request that was awarded to the tenant stays with the tenant; <code>whole=true</code> returns it to pending.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/work/{request}/answer</code></td><td><code>{variables, method, tenant_uuid}</code>: what was entered into the tenant's form. Checked against the form and the capability's result schema, then posted as the result.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Priority, offers and schedules</h2></div>
+<p class="muted prose">A request with <code>allocation: "offers"</code> is given to the tenant whose offer is accepted, by whoever asked or by the rule the request names. Whoever serves a request can say what was booked and when to expect the result.</p>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/requests/{id}/offers</code></td><td>The offers you may see: all of them if you asked, else those of your tenants.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/requests/{id}/offers</code></td><td><code>{tenant_uuid, price, currency, expected_at, note}</code>. Replaces the tenant's earlier offer. With a rule and no time for offers left, an acceptable offer is accepted at once.</td></tr>
+<tr><td><code>DELETE</code></td><td><code>/api/v1/offers/{id}</code></td><td>Withdraw an open offer.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/requests/{id}/award</code></td><td><code>{offer}</code>: accept it. Whoever asked, or an administrator. The request is reserved for that tenant; only it can post the result.</td></tr>
+<tr><td><code>PUT</code></td><td><code>/api/v1/requests/{id}/schedule</code></td><td><code>{tenant_uuid, resource, booked_from, booked_until, expected_at, booking_ref, note}</code> by the tenant that serves the request. Keys left out stay; <code>null</code> clears one. Every change is logged on the request.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/tenants/{uuid}/sheet</code></td><td>What a tenant has taken on, offered for and answered, with slots, expected times and prices.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/market</code></td><td>For tenant programs, with <code>tenant_uuid</code>: <code>open</code>, the requests that ask for offers the tenant could serve (with <code>my_offer</code>), and <code>awarded</code>, those given to it that wait for a result.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Notes and attachments</h2></div>
+<p class="muted prose">Photos, voice memos, files and written notes hang on a task, a process instance or a request, or on nothing at all until someone files them.</p>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>POST</code></td><td><code>/api/v1/attachments</code></td><td>The file is the body, its type the <code>Content-Type</code>; at most 30 MB (larger files go through <code>/api/v1/uploads</code>). Query: <code>filename</code>, <code>target_kind</code> (task, instance, request, note, form, none), <code>target_id</code>, <code>caption</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/attachments/{id}/content</code></td><td>The file. Images, audio and video are served to be shown in place, everything else as a download. A <code>Range: bytes=a-b</code> header gets that part only (<code>206</code>).</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/attachments/{id}</code></td><td>Its record: filename, type, size, SHA-256.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/uploads</code></td><td>Begins a large file: <code>{filename, content_type, size, sha256, target_kind, target_id, caption}</code>, all optional. Answers <code>{id, offset, chunk_bytes}</code>.</td></tr>
+<tr><td><code>PUT</code></td><td><code>/api/v1/uploads/{id}?offset=n</code></td><td>The next bytes as the body. <code>409</code> with the right <code>offset</code> if they do not start where the file ends.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/uploads/{id}</code></td><td>How far the upload got.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/uploads/{id}/finish</code></td><td>Optionally <code>{sha256}</code>. Answers the attachment.</td></tr>
+<tr><td><code>DELETE</code></td><td><code>/api/v1/uploads/{id}</code></td><td>Gives the upload up.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/guide</code>, <code>/api/v1/guide/{id}</code></td><td>The pages of the guide, and one of them as Markdown.</td></tr>
+<tr><td><code>DELETE</code></td><td><code>/api/v1/attachments/{id}</code></td><td>Whoever added it, or an administrator.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/notes</code></td><td><code>{text, target_kind, target_id}</code>. Attach files to it with <code>target_kind=note</code>.</td></tr>
+<tr><td><code>DELETE</code></td><td><code>/api/v1/notes/{id}</code></td><td>Its author, or an administrator. Its files go with it.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/journal</code></td><td>Notes and files of one thing (<code>target_kind</code>, <code>target_id</code>), or your own latest with <code>mine=true</code>.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Records, replay and export</h2></div>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/instances/{key}/record</code></td><td>The run as one document (<code>finales-record/1</code>): the process as deployed, start values, every step, request, result, task submission and note, and the same for called processes.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/instances/{key}/replay</code></td><td>Run the process again from its record. Nobody is asked: requests and tasks are answered with what was recorded. Answers <code>{replay, same_path, differences, same_variables, changed_variables}</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/instances/{key}/replays</code></td><td>The replays made of this run, and whether it is one itself.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/export/nomad</code></td><td>A zip to upload to NOMAD. <code>instance</code> and <code>request</code> (both repeatable) choose what goes in; <code>all=true</code> takes everything (administrators). <code>units=false</code> leaves the units out of the schema.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Appearance and installation</h2></div>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/branding</code></td><td>Name, tagline, accent colour, logo and sign-in notice. Needs no sign-in.</td></tr>
+<tr><td><code>PUT</code></td><td><code>/api/v1/branding</code></td><td><code>{name, tagline, accent, logo, notice, android_package, android_fingerprints}</code> (administrators). The accent is <code>#rrggbb</code>, the logo a data URL of a PNG, JPEG, WebP or SVG image. What is left out returns to the default.</td></tr>
+<tr><td><code>GET</code></td><td><code>/manifest.webmanifest</code></td><td>The web app manifest, with the configured name and colour. Needs no sign-in.</td></tr>
+<tr><td><code>GET</code></td><td><code>/.well-known/assetlinks.json</code></td><td>The statement an Android app built around the site needs, once its package name and certificate fingerprint are set under branding. 404 until then.</td></tr>
+</tbody></table></div></section>
+<section><div class="sectionhead"><h2>Registry and administration</h2></div>
+<div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>GET</code></td><td><code>/api/v1/capabilities</code></td><td>All capabilities with their providers.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/capabilities/{quantity}/{method}</code></td><td>Schemas, limitations, templates.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/capabilities</code></td><td>Register one (administrators). Same document as <code>finales db add capability</code>.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/capabilities/{quantity}/{method}/deactivate</code></td><td>Administrators.</td></tr>
+<tr><td><code>GET, POST</code></td><td><code>/api/v1/tenants</code></td><td>POST registers one (administrators): <code>{name, limitations, contact_person, members}</code>. With <code>kind: "human"</code> its requests go to the task lists of its members. Three maps from <code>quantity/method</code> say how: <code>instructions</code> (what they are told; <code>*</code> for all), <code>forms</code> (the form they answer with), <code>workflows</code> (the process that a request starts in the tenant's name).</td></tr>
+<tr><td><code>PATCH</code></td><td><code>/api/v1/tenants/{uuid}</code></td><td><code>{is_active, members, contact_person, limitations, kind, instructions, forms, workflows}</code> (administrators).</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/requests</code></td><td>Requests with origin and handler; <code>status</code>, <code>quantity</code>, <code>method</code>, <code>instance</code>.</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/requests/{id}</code></td><td>A request with its status log and results.</td></tr>
+<tr><td><code>GET, POST</code></td><td><code>/api/v1/users</code></td><td>Administrators. POST <code>{username, password, usergroups}</code>.</td></tr>
+<tr><td><code>PATCH</code></td><td><code>/api/v1/users/{name}</code></td><td><code>{usergroups, active, password}</code> (administrators).</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/v1/admin/info</code></td><td>Version, configuration, record counts.</td></tr>
+</tbody></table></div></section>
+</main>
+</body>
+</html>

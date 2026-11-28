@@ -1,0 +1,10 @@
+[package]
+name = "finales-bpmn"
+description = "BPMN 2.0 process models and a storage-agnostic token engine for finales-rs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+finales-core.workspace = true
