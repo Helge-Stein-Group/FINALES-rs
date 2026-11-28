@@ -124,7 +124,11 @@ def first_free(booked, duration, earliest, hours=(8, 18), weekends=False, step=t
         day_open = start.replace(hour=opening, minute=0)
         day_close = start.replace(hour=closing % 24, minute=0) + (timedelta(days=1) if closing == 24 else timedelta())
         # Longer than a working day: only from the opening, running over.
-        fits_day = start <= day_open if duration > day_close - day_open else start + duration <= day_close
+        # Open round the clock, a slot may run past midnight.
+        if (opening, closing) == (0, 24):
+            fits_day = True
+        else:
+            fits_day = start <= day_open if duration > day_close - day_open else start + duration <= day_close
         if (not weekends and start.weekday() >= 5) or start >= day_close or not fits_day:
             start = (start + timedelta(days=1)).replace(hour=opening, minute=0)
             continue

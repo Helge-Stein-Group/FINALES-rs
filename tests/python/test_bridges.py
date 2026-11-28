@@ -228,6 +228,8 @@ class ELabFTWBooking(unittest.TestCase):
         self.assertEqual(find([], hour, at(5, 10), weekends=True), at(5, 10))
         self.assertEqual(find([], hour, at(2, 3), hours=(0, 24)), at(2, 3))
         self.assertEqual(find([], 12 * hour, at(2, 9)), at(3, 8), "longer than a working day: from the opening")
+        self.assertEqual(find([(at(2, 21, 15), at(2, 23, 15))], hour, at(2, 21), hours=(0, 24)), at(2, 23, 15), "round the clock: past midnight")
+        self.assertEqual(find([], hour, at(2, 17, 30)), at(3, 8), "with opening hours: not past closing")
 
     def test_booking_requests_are_served_from_the_scheduler(self):
         elab = ELabStandIn()
