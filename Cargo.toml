@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/BIG-MAP/FINALES2"
+repository = "https://github.com/Helge-Stein-Group/FINALES-rs"
 
 [workspace.dependencies]
 finales-core = { path = "crates/finales-core" }
