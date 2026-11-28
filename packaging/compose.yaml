@@ -1,0 +1,21 @@
+# finales-rs with Docker Compose or Podman Compose.
+#
+#   FINALES_ADMIN_PASSWORD=<at least 8 characters> docker compose -f packaging/compose.yaml up -d
+#
+# The server speaks plain HTTP on port 13371. Put a reverse proxy in front
+# for TLS; see docs/clients.md and docs/transport.md.
+services:
+  finales:
+    image: ghcr.io/helge-stein-group/finales-rs:latest
+    restart: unless-stopped
+    ports:
+      - "13371:13371"
+    environment:
+      # Used once, on the first start with an empty volume.
+      FINALES_ADMIN_USER: admin
+      FINALES_ADMIN_PASSWORD: ${FINALES_ADMIN_PASSWORD:?set FINALES_ADMIN_PASSWORD}
+    volumes:
+      - finales-data:/data
+
+volumes:
+  finales-data:

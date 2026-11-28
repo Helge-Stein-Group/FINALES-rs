@@ -99,6 +99,16 @@ They are plausible in magnitude and trend, and they are not measurements.
 
 ## Use it
 
+As a container (Docker or Podman; see `docs/clients.md`):
+
+```
+docker run -d -p 13371:13371 -v finales-data:/data \
+    -e FINALES_ADMIN_PASSWORD=<at least 8 characters> \
+    ghcr.io/helge-stein-group/finales-rs:latest
+```
+
+Or with the binary:
+
 ```
 finales db init
 finales db add user <name> --usergroup admin

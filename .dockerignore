@@ -1,0 +1,7 @@
+target
+finales-data
+.git
+.github
+docs/_build
+**/__pycache__
+**/.DS_Store

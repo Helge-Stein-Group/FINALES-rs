@@ -114,7 +114,49 @@ default ones).
 ## Running the server
 
 One binary, `finales`, holds the server, the interface and the command
-line. `packaging/` has service definitions:
+line. It can run as a container or as a service.
+
+### As a container
+
+An image for linux/amd64 and linux/arm64 is published with every change:
+
+```
+docker run -d --name finales -p 13371:13371 -v finales-data:/data \
+    -e FINALES_ADMIN_PASSWORD=<at least 8 characters> \
+    ghcr.io/helge-stein-group/finales-rs:latest
+```
+
+`podman` takes the same arguments. On the first start with an empty
+volume the container creates the administrator (`FINALES_ADMIN_USER`,
+default `admin`) with that password and registers the capabilities of
+FINALES2_schemas; later starts leave the data alone. Everything is kept
+in the volume at `/data`. The server runs as an unprivileged user.
+
+| Tag | What it is |
+|---|---|
+| `latest` | the newest commit on `main` |
+| `0.1.0`, `0.1` | a tagged version, once one is tagged |
+| `sha-<commit>` | one particular commit |
+
+`packaging/compose.yaml` is the same as a Compose file.
+
+The command line is in the image: whatever follows the image name is
+passed to `finales`. Commands that open the store themselves (`db …`,
+`export …`) need the server stopped, as everywhere:
+
+```
+docker stop finales
+docker run --rm -v finales-data:/data ghcr.io/helge-stein-group/finales-rs:latest db add user lena --usergroup lab
+docker start finales
+```
+
+Users can also be added while it runs, under *Admin* in the interface.
+
+To build the image yourself: `docker build -t finales-rs .`
+
+### As a service
+
+`packaging/` has service definitions:
 
 * `packaging/finales.service` for systemd,
 * `packaging/org.finales.server.plist` for launchd on macOS,
