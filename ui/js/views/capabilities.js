@@ -5,6 +5,7 @@ import { h, mount, icon } from "../lib/dom.js";
 import { get, post } from "../lib/api.js";
 import { pageHead, table, mark, tree, toast, formDialog, field, confirmDialog } from "../lib/widgets.js";
 import { fields, resolve } from "../forms/schema.js";
+import { PRIORITISATION_LABEL } from "../lib/terms.js";
 import { cleanDoc } from "../lib/format.js";
 
 function providers(c) {
@@ -108,7 +109,7 @@ export async function capabilityDetail(ctx, quantity, method) {
         h("section", h("details", h("summary", "JSON schemas"), h("h4", "json_schema_specifications"), h("pre.block", JSON.stringify(input, null, 2)), h("h4", "json_schema_result_output"), h("pre.block", JSON.stringify(output, null, 2))))),
       h("aside.stack",
         h("section", h("div.sectionhead", h("h3", "Offered by")),
-          c.providers.length ? h("ul.rows", c.providers.map((p) => h("li", h("span.grow", p.kind === "engine" ? h("a", { href: "#/processes" }, "Deployed process") : p.name), p.is_active ? mark("resolved", "active") : mark("retracted", "inactive")))) : h("p.muted", "Not offered yet.")),
+          c.providers.length ? h("ul.rows", c.providers.map((p) => h("li", h("span.grow", p.kind === "engine" ? h("a", { href: "#/processes" }, "Deployed process") : p.name, p.kind !== "engine" && p.prioritisation ? h("span.sub", (PRIORITISATION_LABEL[p.prioritisation] || p.prioritisation).toLowerCase()) : null), p.is_active ? mark("resolved", "active") : mark("retracted", "inactive")))) : h("p.muted", "Not offered yet.")),
         c.limitations.some((l) => l.limitations && (Array.isArray(l.limitations) ? l.limitations.length : Object.keys(l.limitations).length)) ? h("section", h("div.sectionhead", h("h3", "Limitations")),
           h("p.muted.small", "Accepted parameter values per tenant."),
           c.limitations.map((l) => h("div", h("h4", l.tenant), tree(l.limitations, 2)))) : null,

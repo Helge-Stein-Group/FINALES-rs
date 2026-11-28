@@ -328,6 +328,7 @@ pub fn engine_tenant(db: &mut Db, now: Timestamp) -> String {
         instructions: Json::object(),
         forms: Json::object(),
         workflows: Json::object(),
+        prioritisation: "priority".to_string(),
     };
     let uuid = tenant.uuid.clone();
     db.tenants.put(tenant);

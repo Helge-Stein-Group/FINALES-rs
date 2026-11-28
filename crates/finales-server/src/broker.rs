@@ -249,9 +249,36 @@ pub fn add_tenant(db: &mut Db, spec: &Json, now: Timestamp) -> Result<Tenant, Ap
             .unwrap_or_else(Json::object),
         forms: tenant_forms(db, spec.get("forms"))?,
         workflows: tenant_workflows(db, spec.get("workflows"))?,
+        prioritisation: tenant_prioritisation(spec)?.unwrap_or("priority").to_string(),
     };
     db.tenants.put(tenant.clone());
     Ok(tenant)
+}
+
+/// The rule a tenant spec advertises for picking its next request, if it
+/// names one.
+pub fn tenant_prioritisation(spec: &Json) -> Result<Option<&'static str>, ApiError> {
+    match spec.get("prioritisation").or_else(|| spec.get("prioritization")) {
+        None | Some(Json::Null) => Ok(None),
+        Some(given) => given.as_str().and_then(market::prioritisation_of).map(Some).ok_or_else(|| {
+            ApiError::invalid(
+                &["body", "prioritisation"],
+                format!("use one of: {}", market::PRIORITISATIONS.join(", ")),
+            )
+        }),
+    }
+}
+
+/// The pending requests `tenant` can take, in the order its advertised
+/// rule gives.
+pub fn pending_for<'a>(db: &'a Db, tenant: &Tenant, quantity: Option<&str>, method: Option<&str>) -> Vec<&'a Request> {
+    let mut rows: Vec<&Request> = pending_requests(db, quantity, method)
+        .into_iter()
+        .filter(|r| !tenant.methods_for(&r.quantity, &r.methods).is_empty())
+        .collect();
+    let salt = finales_core::crypto::random_bytes(8);
+    market::prioritise(&tenant.prioritisation, &mut rows, &salt);
+    rows
 }
 
 /// The forms a human tenant answers with, by `"<quantity>/<method>"`.

@@ -557,6 +557,25 @@ fn work(db: &Db, user: &User) -> Json {
     found.sort_by(|(a, _), (b, _)| {
         market::priority_rank(&b.priority).cmp(&market::priority_rank(&a.priority)).then(a.ctime.cmp(&b.ctime))
     });
+    // Within that list, the requests of each tenant stand in the order its
+    // advertised rule gives. (`random` keeps one order per day, so that the
+    // list does not jump while somebody reads it.)
+    let day = Timestamp::now().to_rfc3339();
+    for tenant in db.tenants.iter().filter(|t| t.kind == "human" && t.prioritisation != "priority") {
+        let places: Vec<usize> =
+            (0..found.len()).filter(|i| found[*i].1["tenant"]["uuid"] == Json::from(tenant.uuid.as_str())).collect();
+        let mut theirs: Vec<&Request> = places.iter().map(|i| found[*i].0).collect();
+        market::prioritise(&tenant.prioritisation, &mut theirs, &day.as_bytes()[..10]);
+        let mut ordered: Vec<(&Request, Json)> = theirs
+            .iter()
+            .filter_map(|r| places.iter().map(|i| &found[*i]).find(|(known, _)| known.uuid == r.uuid).cloned())
+            .collect();
+        for place in places.into_iter().rev() {
+            if let Some(item) = ordered.pop() {
+                found[place] = item;
+            }
+        }
+    }
     Json::Arr(found.into_iter().map(|(_, item)| item).collect())
 }
 
@@ -1051,7 +1070,7 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
             let db = app.lock();
             let tenant = db.tenants.get(&id).ok_or_else(|| ApiError::not_found("there is no such tenant"))?;
             ok(obj! {
-                "tenant" => obj! { "uuid" => tenant.uuid, "name" => tenant.name, "kind" => tenant.kind, "member" => tenant.may_act(user) },
+                "tenant" => obj! { "uuid" => tenant.uuid, "name" => tenant.name, "kind" => tenant.kind, "member" => tenant.may_act(user), "prioritisation" => tenant.prioritisation },
                 "rows" => market::sheet(&db, &id, tenant.kind != "engine" && tenant.may_act(user)),
             })
         })(),

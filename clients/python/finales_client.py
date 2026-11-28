@@ -289,8 +289,14 @@ class Tenant:
     raise; the request then goes back to pending.
     """
 
-    def __init__(self, name, client, tenant_uuid=None, sleep=1.0, log=print, wake=False):
+    def __init__(self, name, client, tenant_uuid=None, sleep=1.0, log=print, wake=False, prioritisation="priority"):
         self.name = name
+        # The rule by which this tenant picks the next of several requests
+        # waiting for it: "priority", "fifo", "lifo", "price", "deadline",
+        # "random" or "select". It is advertised with the registration, and
+        # a finales-rs server lists the pending requests in that order.
+        # With "select", look at pending() and choose yourself.
+        self.prioritisation = prioritisation
         self.client = client
         self.tenant_uuid = tenant_uuid
         self.sleep = sleep
@@ -319,7 +325,7 @@ class Tenant:
     def registration(self):
         """The document for `finales db add tenant`."""
         limitations = [{"quantity": q, "method": m, "limitations": lim} for (q, m), (_, lim, _) in self._methods.items()]
-        return {"name": self.name, "limitations": limitations, "contact_person": self.client.username}
+        return {"name": self.name, "limitations": limitations, "contact_person": self.client.username, "prioritisation": self.prioritisation}
 
     def find_registration(self):
         """Looks this tenant up by name and remembers its id."""
@@ -395,8 +401,9 @@ class Tenant:
         return None
 
     def pending(self):
-        """The pending requests this tenant can serve, most urgent first."""
-        found = [self._matching(info) for info in self.client.get("/pending_requests/")]
+        """The pending requests this tenant can serve, in the order its
+        prioritisation rule gives (on FINALES2: as the server lists them)."""
+        found = [self._matching(info) for info in self.client.get("/pending_requests/", tenant_uuid=self.tenant_uuid)]
         return [request for request in found if request and request["uuid"] not in self._failed]
 
     def reserve(self, request):

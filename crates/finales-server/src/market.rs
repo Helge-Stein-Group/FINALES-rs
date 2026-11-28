@@ -28,6 +28,67 @@ pub const QOS: [&str; 3] = ["standard", "critical_latency", "large_files"];
 /// How much result data a `large_files` request takes as JSON.
 pub const LARGE_FILES_JSON_LIMIT: usize = 1024 * 1024;
 
+/// The rules by which a tenant picks the next of several requests waiting
+/// for it. A tenant advertises one, so that whoever asks knows what to
+/// expect:
+///
+/// * `priority`: the most urgent first, then the oldest (the default)
+/// * `fifo`: the oldest first, whatever its priority
+/// * `lifo`: the newest first
+/// * `price`: the highest budget first
+/// * `deadline`: the earliest `needed_by` first
+/// * `random`: any of them
+/// * `select`: the tenant chooses, by hand or by a rule of its own
+pub const PRIORITISATIONS: [&str; 7] = ["priority", "fifo", "lifo", "price", "deadline", "random", "select"];
+
+/// Reads a prioritisation rule, also under the names people use for them.
+pub fn prioritisation_of(text: &str) -> Option<&'static str> {
+    let wanted: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let wanted = match wanted.as_str() {
+        "filo" | "newestfirst" => "lifo",
+        "oldestfirst" | "firstcomefirstserved" => "fifo",
+        "priomaking" | "prio" | "urgency" => "priority",
+        "budget" | "highestprice" => "price",
+        "neededby" | "earliestdeadline" => "deadline",
+        "manual" | "selection" | "choice" => "select",
+        other => other,
+    };
+    PRIORITISATIONS.into_iter().find(|rule| *rule == wanted)
+}
+
+/// Puts `requests` in the order in which a tenant with the rule `rule`
+/// takes them. What must be fast (`critical_latency`) stays in front under
+/// every rule. `salt` varies the order of `random`.
+pub fn prioritise(rule: &str, requests: &mut [&Request], salt: &[u8]) {
+    use std::cmp::Ordering;
+    let budget = |r: &Request| r.budget.as_ref().and_then(|b| b.get("amount")).and_then(Json::as_f64).unwrap_or(0.0);
+    let by_priority = |a: &Request, b: &Request| {
+        priority_rank(&b.priority).cmp(&priority_rank(&a.priority)).then(a.ctime.cmp(&b.ctime))
+    };
+    let lot = |r: &Request| {
+        let mut input = salt.to_vec();
+        input.extend_from_slice(r.uuid.as_bytes());
+        finales_core::crypto::sha256(&input)
+    };
+    requests.sort_by(|a, b| {
+        (b.qos == "critical_latency").cmp(&(a.qos == "critical_latency")).then_with(|| match rule {
+            "fifo" => a.ctime.cmp(&b.ctime),
+            "lifo" => b.ctime.cmp(&a.ctime),
+            "price" => budget(b).partial_cmp(&budget(a)).unwrap_or(Ordering::Equal).then(by_priority(a, b)),
+            // Without a deadline: after those that have one.
+            "deadline" => match (&a.needed_by, &b.needed_by) {
+                (Some(x), Some(y)) => x.cmp(y),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            }
+            .then(by_priority(a, b)),
+            "random" => lot(a).cmp(&lot(b)),
+            _ => by_priority(a, b),
+        })
+    });
+}
+
 /// Reads a quality of service however it is spelt: `criticalLatency`,
 /// `critical-latency` and `critical_latency` are the same.
 pub fn qos_of(text: &str) -> Option<&'static str> {

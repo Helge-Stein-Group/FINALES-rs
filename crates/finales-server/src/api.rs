@@ -260,7 +260,14 @@ fn finales(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[
         }
         ("GET", ["pending_requests"]) => {
             let db = app.lock();
-            let found = broker::pending_requests(&db, text_param(req, "quantity"), text_param(req, "method"));
+            let (quantity, method) = (text_param(req, "quantity"), text_param(req, "method"));
+            // ?tenant_uuid=: only what that tenant offers, in the order
+            // its advertised rule gives. FINALES2 does not know it.
+            let found = match text_param(req, "tenant_uuid").and_then(normalize_uuid).and_then(|id| db.tenants.get(&id))
+            {
+                Some(tenant) => broker::pending_for(&db, tenant, quantity, method),
+                None => broker::pending_requests(&db, quantity, method),
+            };
             ok(Json::Arr(found.into_iter().map(broker::request_info).collect()))
         }
         ("GET", ["all_requests"]) => {
@@ -416,7 +423,7 @@ fn capability_row(db: &Db, c: &Capability, with_schemas: bool) -> Json {
         .tenants
         .iter()
         .filter(|t| t.provides().contains(&(c.quantity.as_str(), c.method.as_str())))
-        .map(|t| obj! { "uuid" => t.uuid, "name" => t.name, "kind" => t.kind, "is_active" => t.is_active })
+        .map(|t| obj! { "uuid" => t.uuid, "name" => t.name, "kind" => t.kind, "is_active" => t.is_active, "prioritisation" => t.prioritisation })
         .collect();
     let available = c.is_active && providers.iter().any(|p| p["is_active"] == Json::Bool(true));
     let mut row = obj! {
@@ -451,6 +458,7 @@ fn tenant_row(t: &Tenant) -> Json {
         "instructions" => t.instructions,
         "forms" => t.forms,
         "workflows" => t.workflows,
+        "prioritisation" => t.prioritisation,
     }
 }
 
@@ -809,6 +817,9 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                         return Err(ApiError::bad_request(format!("there is no user named {unknown}")));
                     }
                     db.tenants.update(&id, |t| t.members = members);
+                }
+                if let Some(rule) = broker::tenant_prioritisation(&value)? {
+                    db.tenants.update(&id, |t| t.prioritisation = rule.to_string());
                 }
                 if let Some(contact) = value.str_at("contact_person") {
                     db.tenants.update(&id, |t| t.contact_person = contact.to_string());

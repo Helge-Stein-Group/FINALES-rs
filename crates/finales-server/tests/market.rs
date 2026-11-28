@@ -54,6 +54,85 @@ fn result_for(id: &str, tenant: &str, platinum: f64) -> Json {
     }
 }
 
+/// A tenant says by which rule it picks its next request, and gets its
+/// pending requests in that order.
+#[test]
+fn a_tenant_advertises_how_it_prioritises() {
+    let server = TestServer::new();
+    let admin = server.user("admin", &["admin"]);
+    let ada = server.user("ada", &["research"]);
+    edx(&admin);
+    let research = tenant(
+        &admin,
+        obj! { "name" => "Research group", "members" => vec!["ada"], "limitations" => Json::Arr(vec![]) },
+    );
+    let spec = |name: &str, rule: &str| obj! { "name" => name, "limitations" => offers(&[("composition", "edx")]), "prioritisation" => rule };
+    assert_eq!(status_of(admin.post("/api/v1/tenants", &spec("Lab X", "whoever shouts loudest"))), 422);
+    let lab = tenant(&admin, obj! { "name" => "Lab", "limitations" => offers(&[("composition", "edx")]) });
+    let other = tenant(&admin, obj! { "name" => "Other lab", "limitations" => Json::Arr(vec![]) });
+
+    // Posted in this order: old and cheap, urgent, well paid, due soon.
+    let old = ask(&ada, &research, obj! { "budget" => 10 });
+    let urgent = ask(&ada, &research, obj! { "priority" => "urgent" });
+    let paid = ask(&ada, &research, obj! { "budget" => 900, "needed_by" => "2031-01-01T00:00:00Z" });
+    let soon = ask(&ada, &research, obj! { "needed_by" => "2030-01-01T00:00:00Z", "priority" => "low" });
+
+    let listed = |tenant: &str| -> Vec<String> {
+        ada.get("/pending_requests/", &[("tenant_uuid", tenant)])
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.str_at("uuid").unwrap().to_string())
+            .collect()
+    };
+    let named = |ids: &[&String]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    // Not said: the most urgent first, then the oldest. And it is told.
+    assert_eq!(listed(&lab), named(&[&urgent, &old, &paid, &soon]));
+    let row = |id: &str| {
+        admin
+            .get("/api/v1/tenants", &[])
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t.str_at("uuid") == Some(id))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(row(&lab)["prioritisation"], Json::from("priority"));
+    assert_eq!(listed(&other), Vec::<String>::new(), "only what the tenant offers");
+
+    let set = |rule: &str| admin.patch(&format!("/api/v1/tenants/{lab}"), &obj! { "prioritisation" => rule });
+    for (rule, expected) in [
+        ("fifo", [&old, &urgent, &paid, &soon]),
+        ("FILO", [&soon, &paid, &urgent, &old]),
+        ("price", [&paid, &old, &urgent, &soon]),
+        ("deadline", [&soon, &paid, &urgent, &old]),
+        ("select", [&urgent, &old, &paid, &soon]),
+    ] {
+        set(rule).unwrap();
+        assert_eq!(listed(&lab), named(&expected), "{rule}");
+    }
+    assert_eq!(row(&lab)["prioritisation"], Json::from("select"));
+    set("random").unwrap();
+    let mut drawn = listed(&lab);
+    drawn.sort();
+    let mut all = named(&[&old, &urgent, &paid, &soon]);
+    all.sort();
+    assert_eq!(drawn, all, "random leaves none out");
+    assert_eq!(status_of(set("alphabetical")), 422);
+
+    // Whoever looks at the capability sees how its providers choose, and
+    // what must be fast is in front under every rule.
+    let capability = ada.get("/api/v1/capabilities/composition/edx", &[]).unwrap();
+    assert_eq!(capability["providers"][0]["prioritisation"], Json::from("random"));
+    set("lifo").unwrap();
+    let fast = ask(&ada, &research, obj! { "qos" => "critical_latency" });
+    let newest = ask(&ada, &research, Json::object());
+    assert_eq!(listed(&lab)[..2], [fast, newest]);
+}
+
 #[test]
 fn urgent_requests_come_first_and_plain_ones_look_as_in_finales2() {
     let server = TestServer::new();

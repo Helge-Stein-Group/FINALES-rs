@@ -65,6 +65,13 @@ pub struct Tenant {
     /// The id the server administrator assigned on registration.
     pub tenant_uuid: String,
     pub contact_person: String,
+    /// The rule by which this tenant picks the next of several requests
+    /// waiting for it: `priority` (the default), `fifo`, `lifo`, `price`,
+    /// `deadline`, `random` or `select`. It is advertised with the
+    /// registration, and a finales-rs server lists the pending requests
+    /// in that order. With `select` the order means nothing: look at
+    /// [`Tenant::queue`] and choose.
+    pub prioritisation: String,
     /// Pause between two looks at the pending requests.
     pub sleep: Duration,
     /// Instead of pausing, wait for the server to say that requests
@@ -99,6 +106,7 @@ impl Tenant {
             name: name.to_string(),
             tenant_uuid: String::new(),
             contact_person: client.username().to_string(),
+            prioritisation: "priority".to_string(),
             sleep: Duration::from_secs(1),
             wake: false,
             seen: 0,
@@ -156,7 +164,10 @@ impl Tenant {
             .iter()
             .map(|m| obj! { "quantity" => m.quantity, "method" => m.name, "limitations" => m.limitations })
             .collect();
-        obj! { "name" => self.name, "limitations" => Json::Arr(limitations), "contact_person" => self.contact_person }
+        obj! {
+            "name" => self.name, "limitations" => Json::Arr(limitations), "contact_person" => self.contact_person,
+            "prioritisation" => self.prioritisation,
+        }
     }
 
     /// Runs the method registered for the quantity and method of `request`
@@ -193,8 +204,17 @@ impl Tenant {
 
     /// Rebuilds the queue from the server's pending requests, so that it
     /// never holds a request another tenant has taken in the meantime.
+    /// The requests found at the last [`Tenant::update_queue`], in the
+    /// order the server listed them.
+    pub fn queue(&self) -> &[PendingRequest] {
+        &self.queue
+    }
+
     pub fn update_queue(&mut self) -> Result<usize, ClientError> {
-        let pending = self.client.get("/pending_requests/", &[])?;
+        // Naming the tenant asks a finales-rs server for the order this
+        // tenant advertises. FINALES2 ignores it.
+        let named = [("tenant_uuid", self.tenant_uuid.as_str())];
+        let pending = self.client.get("/pending_requests/", if self.tenant_uuid.is_empty() { &[] } else { &named })?;
         self.queue = pending
             .as_array()
             .into_iter()

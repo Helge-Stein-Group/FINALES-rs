@@ -1,7 +1,9 @@
 name: Release
 
 # Builds the `finales` binary for Linux, macOS and Windows when a version
-# tag is pushed, and attaches the archives to a draft release.
+# tag is pushed, and publishes the archives as a release:
+#
+#   git tag v0.1.0 && git push origin v0.1.0
 
 on:
   push:
@@ -22,7 +24,8 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             binary: finales
-          - os: macos-13
+          # Intel Macs: built on the same machines, for the other processor.
+          - os: macos-latest
             target: x86_64-apple-darwin
             binary: finales
           - os: windows-latest
@@ -40,12 +43,12 @@ jobs:
         run: |
           name="finales-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir "$name"
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" README.md LICENSE NOTICE.md "$name/"
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" README.md LICENSE NOTICE.md AUTHORS.md "$name/"
           cp -r docs packaging examples clients "$name/"
           if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          generate_release_notes: true
           files: |
             finales-*.tar.gz
             finales-*.zip

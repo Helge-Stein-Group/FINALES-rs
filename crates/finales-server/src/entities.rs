@@ -86,6 +86,10 @@ json_struct! {
         /// `"<quantity>/<method>"`. A request then starts an instance of
         /// it in the tenant's name: the tenant's internal workflow.
         pub workflows: Json = Json::object(),
+        /// The rule by which this tenant picks the next of several
+        /// requests waiting for it, advertised to whoever asks: see
+        /// `market::PRIORITISATIONS`.
+        pub prioritisation: String = "priority".to_string(),
     }
 }
 

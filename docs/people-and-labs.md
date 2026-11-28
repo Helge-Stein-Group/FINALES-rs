@@ -177,6 +177,36 @@ A request can say more than what it wants:
 | `award` | With offers: `manual` (the requester accepts one), `cheapest` or `earliest`. |
 | `offers_for` | With `cheapest` or `earliest`: how long offers are collected (`PT10M`) before the best one so far wins. Without it, the first acceptable offer wins at once. |
 
+### How a tenant chooses
+
+Several requests can wait for the same tenant. Each tenant advertises the
+rule by which it takes the next one, so that whoever asks knows what to
+expect:
+
+| `prioritisation` | The tenant takes |
+|---|---|
+| `priority` | the most urgent first, then the oldest (the default) |
+| `fifo` | the oldest first, whatever its priority |
+| `lifo` | the newest first |
+| `price` | the highest budget first |
+| `deadline` | the earliest `needed_by` first |
+| `random` | any of them |
+| `select` | what it chooses itself, by hand or by a rule of its own |
+
+Set it when registering a tenant (`"prioritisation": "price"` in its
+spec, or *Prioritisation* in the dialog) and change it under *Answering*.
+It is shown on the tenant's page, in the list of tenants and with the
+providers of each capability, and it is part of `GET /api/v1/tenants`.
+
+The rule is also applied: `GET /pending_requests/?tenant_uuid=<id>` lists
+what that tenant can serve in the order its rule gives, the task list of
+a lab's members is in that order, and the tenant libraries for Rust and
+Python ask this way. A `critical_latency` request stays in front under
+every rule. A tenant that asks without naming itself, as FINALES2
+tenants do, gets the list by priority; what it then does with it is up
+to its own program, so for such a tenant the rule is a statement, not a
+guarantee.
+
 An **offer** is a tenant's price and the time it expects to have the
 result, with a note. A tenant has one open offer per request; a new one
 replaces it. Offers are sealed: a tenant sees its own, the requester sees

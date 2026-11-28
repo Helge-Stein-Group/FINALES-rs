@@ -4,12 +4,13 @@ import { h, mount, icon } from "../lib/dom.js";
 import { get, post, patch } from "../lib/api.js";
 import { pageHead, table, mark, toast, formDialog, field, act } from "../lib/widgets.js";
 import { ago, when } from "../lib/format.js";
-import { priorityMark, money, slot } from "../lib/terms.js";
+import { priorityMark, money, slot, PRIORITISATIONS, PRIORITISATION_LABEL } from "../lib/terms.js";
 import { formsFromSpec } from "./forms.js";
 
 async function register(capabilities) {
   const name = h("input", { type: "text", required: true });
   const contact = h("input", { type: "text" });
+  const prioritisation = h("select", PRIORITISATIONS.map(([value, label]) => h("option", { value }, label)));
   const members = h("input", { type: "text", placeholder: "lena, omar" });
   const boxes = capabilities.filter((c) => c.is_active).map((c) => [c, h("input", { type: "checkbox" })]);
   const human = h("input", { type: "checkbox" });
@@ -20,6 +21,7 @@ async function register(capabilities) {
     body: h("div.stack-s",
       field("Name", name), field("Contact person", contact),
       field("Members", members, { hint: "Comma-separated user names. Empty: any signed-in user." }),
+      field("Prioritisation", prioritisation, { hint: "How it picks its next request. Shown to requesters." }),
       h("fieldset", h("legend", "Capabilities"), h("p.hint.muted.small", "Leave empty for a tenant that only requests."),
         h("div.columns", boxes.map(([c, box]) => h("label.choice", box, `${c.quantity} / ${c.method}`)))),
       h("fieldset", h("legend", "Answering"),
@@ -37,6 +39,7 @@ async function register(capabilities) {
       }
       return post("/api/v1/tenants", {
         name: name.value.trim(), contact_person: contact.value.trim(), limitations, members: members.value.split(",").map((m) => m.trim()).filter(Boolean),
+        prioritisation: prioritisation.value,
         ...(human.checked ? { kind: "human", instructions: instructions.value.trim() ? { "*": instructions.value.trim() } : {} } : {}),
       });
     },
@@ -74,7 +77,9 @@ async function editAnswering(tenant) {
       field("Process", workflow, { hint: fits.length ? "A request starts this process; its tasks go to the members." : "No deployed process has a “Capability requested” start event for this capability." }),
       formField) };
   });
+  const prioritisation = h("select", PRIORITISATIONS.map(([value, label]) => h("option", { value, selected: value === (tenant.prioritisation || "priority") }, label)));
   const body = h("div.stack-s",
+    field("Prioritisation", prioritisation, { hint: "How it picks its next request. Shown to requesters." }),
     h("label.choice", human, h("span", "Answered by people ", h("span.muted.small", "(human tenant). Otherwise by a program."))),
     rows.length ? rows.map((r) => r.node) : h("p.muted", "This tenant offers no capabilities."));
   const sync = () => { for (const row of rows) row.node.disabled = !human.checked; };
@@ -87,17 +92,20 @@ async function editAnswering(tenant) {
       const pick = (control) => Object.fromEntries(rows.map((r) => [r.key, r[control].value.trim()]).filter(([, value]) => value));
       const instructions = pick("instructions");
       if ((tenant.instructions || {})["*"]) instructions["*"] = tenant.instructions["*"];
-      return patch(`/api/v1/tenants/${tenant.uuid}`, { kind: human.checked ? "human" : "external", instructions, forms: pick("form"), workflows: pick("workflow") });
+      return patch(`/api/v1/tenants/${tenant.uuid}`, { kind: human.checked ? "human" : "external", prioritisation: prioritisation.value, instructions, forms: pick("form"), workflows: pick("workflow") });
     },
   });
 }
 
+/** The rule a tenant advertises, unless it is the usual one. */
+const rule = (t) => (t.limitations.length && t.prioritisation && t.prioritisation !== "priority" ? `takes requests: ${PRIORITISATION_LABEL[t.prioritisation].toLowerCase()}` : null);
+
 function answers(t) {
   if (t.kind === "engine") return "built in, answers for deployed processes";
-  if (t.kind !== "human") return t.contact_person || "";
+  if (t.kind !== "human") return [t.contact_person, rule(t)].filter(Boolean).join("; ");
   const own = Object.keys(t.workflows || {}).length;
   const forms = Object.keys(t.forms || {}).length;
-  return ["answered by people", own ? `${own === 1 ? "one capability" : `${own} capabilities`} by process` : null, forms ? `${forms === 1 ? "one" : forms} with a custom form` : null].filter(Boolean).join("; ");
+  return ["answered by people", own ? `${own === 1 ? "one capability" : `${own} capabilities`} by process` : null, forms ? `${forms === 1 ? "one" : forms} with a custom form` : null, rule(t)].filter(Boolean).join("; ");
 }
 
 /** The sheet of a tenant: what it has taken on, when it is booked and
@@ -127,7 +135,7 @@ export async function tenantSheet(ctx, uuid) {
     ];
     mount(host,
       pageHead(`${sheet.tenant.name}`, "Requests, bookings and forms of this tenant.", [], [h("a", { href: "#/tenants" }, "Tenants")]),
-      h("p.muted.small", "Tenant ID: ", h("span.id", sheet.tenant.uuid)),
+      h("p.muted.small", "Tenant ID: ", h("span.id", sheet.tenant.uuid), ". Takes requests: ", (PRIORITISATION_LABEL[sheet.tenant.prioritisation] || "By priority").toLowerCase(), "."),
       h("section", h("div.sectionhead", h("h2", "Open"), h("span.muted.small", `${open.length}`)),
         table(columns(false), open, { emptyText: "No open requests.", onRow: (row) => ctx.go(`#/requests/${row.request}`) })),
       h("section", h("div.sectionhead", h("h2", "Done"), h("span.muted.small", `${done.length}`)),

@@ -8,6 +8,10 @@ import { when } from "./format.js";
 
 export const PRIORITIES = [["low", "Low"], ["normal", "Normal"], ["high", "High"], ["urgent", "Urgent"]];
 const PRIORITY_LABEL = Object.fromEntries(PRIORITIES);
+/** How a tenant picks the next of several requests waiting for it. */
+export const PRIORITISATIONS = [["priority", "By priority"], ["fifo", "Oldest first"], ["lifo", "Newest first"], ["price", "Highest budget first"],
+  ["deadline", "Earliest deadline first"], ["random", "Random"], ["select", "Chosen by the tenant"]];
+export const PRIORITISATION_LABEL = Object.fromEntries(PRIORITISATIONS);
 export const QOS = [["standard", "Standard"], ["critical_latency", "Low latency"], ["large_files", "Large files"]];
 const QOS_LABEL = Object.fromEntries(QOS);
 
