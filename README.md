@@ -207,4 +207,6 @@ anything stands in the way of installing the interface.
 
 ## Licence
 
-MIT. See `NOTICE.md` for what is owed to FINALES2 and FINALES2_schemas.
+MIT, Copyright (c) 2026 Prof. Dr.-Ing. Helge Sören Stein; see `LICENSE`. `AUTHORS.md`
+names the collaborators of the original FINALES2, and `NOTICE.md` says what
+is owed to FINALES2 and FINALES2_schemas.

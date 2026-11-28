@@ -16,8 +16,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "clients", "python"))
 
 project = "finales-rs"
-author = "the finales-rs authors"
-copyright = "2026, the finales-rs authors"
+author = "Prof. Dr.-Ing. Helge Sören Stein"
+copyright = "2026, Prof. Dr.-Ing. Helge Sören Stein"
 with open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8") as cargo:
     release = version = re.search(r'^version\s*=\s*"([^"]+)"', cargo.read(), re.M).group(1)
 

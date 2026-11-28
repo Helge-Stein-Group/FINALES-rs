@@ -6,5 +6,8 @@ finales-rs is released under the MIT license.
 :language: text
 ```
 
+```{include} ../AUTHORS.md
+```
+
 ```{include} ../NOTICE.md
 ```

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Copyright (c) 2026 the finales-rs authors. Part of finales-rs; see LICENSE there.
+# Copyright (c) 2026 Prof. Dr.-Ing. Helge Sören Stein. Part of finales-rs; see LICENSE and AUTHORS.md there.
 """A FINALES client and tenant loop for Python, without dependencies.
 
 It speaks the FINALES2 HTTP API, so it works against the original FINALES2
