@@ -84,7 +84,7 @@ function outsideLabel(el, lines, model) {
 function drawActivity(el) {
   const g = [];
   const call = el.type === "callActivity";
-  g.push(s("rect", { class: call ? "outline thick" : "outline", x: el.x, y: el.y, width: el.w, height: el.h, rx: 7 }));
+  g.push(s("rect", { class: call ? "outline thick" : "outline", x: el.x, y: el.y, width: el.w, height: el.h, rx: 4 }));
   const marker = el.impl === "request" ? "flask" : el.impl === "schedule" ? "calendar" : el.impl === "reply" ? "envelope" : el.type === "userTask" ? "person" : el.type === "scriptTask" ? "script" : null;
   if (marker) g.push(glyph(marker, el.x + 7, el.y + 7, 15, el.impl === "reply" ? "glyph solid" : "glyph"));
   const capability = el.impl === "request" && el.quantity ? `${el.quantity} / ${(el.methods || []).join(", ") || "?"}` : null;
@@ -156,7 +156,7 @@ export function drawElement(el, model) {
 }
 
 /** A path through the waypoints with slightly rounded corners. */
-export function flowPath(points, radius = 6) {
+export function flowPath(points, radius = 9) {
   if (points.length < 2) return "";
   let d = `M${points[0].x} ${points[0].y}`;
   for (let i = 1; i < points.length - 1; i += 1) {
@@ -180,7 +180,7 @@ function arrowHead(points) {
   const tip = points[points.length - 1];
   const from = points[points.length - 2];
   const angle = (Math.atan2(tip.y - from.y, tip.x - from.x) * 180) / Math.PI;
-  return s("path", { class: "head", d: "M0 0L-10 -4.2L-10 4.2Z", transform: `translate(${tip.x} ${tip.y}) rotate(${angle})` });
+  return s("path", { class: "head", d: "M0 0L-9.5 -3.3L-7 0L-9.5 3.3Z", transform: `translate(${tip.x} ${tip.y}) rotate(${angle})` });
 }
 
 /** The SVG group for one sequence flow. */

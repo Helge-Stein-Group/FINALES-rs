@@ -50,6 +50,22 @@ On top of that:
   PerQueue and one that books instrument time in eLabFTW.
   `examples/tenants/README.md`
 
+## A look
+
+A campaign that spans several labs, waiting for a booked microscope slot:
+
+![A running campaign on its diagram, with the booked slot](docs/images/2-campaign-with-booked-slot.png)
+
+| | |
+|---|---|
+| ![A task of a lab's own process](docs/images/1-lab-workflow-task.png) A lab's own process asks its staff to book the instrument. | ![Answering a request with the lab's form](docs/images/3-answer-with-the-labs-form.png) A request answered by a person, with the lab's form. |
+| ![Offers on a request](docs/images/4-offers.png) Labs quote a price and a time; the requester accepts one. | ![The modeler](docs/images/6-modeler-lab-workflow.png) The modeler, with a lab's workflow. |
+
+On a phone, a photo, voice memo or note is captured in one step, also
+without reception:
+
+<img src="docs/images/5-capture-on-a-phone.png" alt="Capture on a phone" width="260">
+
 ## Try it
 
 ```

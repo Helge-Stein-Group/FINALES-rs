@@ -36,11 +36,11 @@ svg.canvas:focus-visible { outline-offset: -3px; }
 .tb-label { display: block; font-size: 0.6875rem; color: var(--muted); }
 
 /* ---- BPMN symbols */
-.shape .outline { fill: var(--surface); stroke: var(--text); stroke-width: 1.5; }
-.shape .outline.thick { stroke-width: 3.5; }
+.shape .outline { fill: var(--surface); stroke: var(--text); stroke-width: 1.1; stroke-linejoin: round; }
+.shape .outline.thick { stroke-width: 2.4; }
 .shape .outline.dashed { stroke-dasharray: 5 3; }
-.shape .glyph { fill: none; stroke: var(--text); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.shape .glyph.heavy { stroke-width: 2.2; }
+.shape .glyph { fill: none; stroke: var(--text); stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+.shape .glyph.heavy { stroke-width: 1.8; }
 .shape .glyph.solid { fill: var(--text); }
 .shape text, .flow text { font: 12px/1 var(--font-body); fill: var(--text); pointer-events: none; }
 .shape text.detail { font: 10.5px/1 var(--font-body); fill: var(--muted); }
@@ -48,16 +48,17 @@ svg.canvas:focus-visible { outline-offset: -3px; }
 .shape text.outside, .flow text.outside { fill: var(--text); paint-order: stroke; stroke: var(--surface); stroke-width: 3.5px; stroke-linejoin: round; }
 .flow text.detail { paint-order: stroke; stroke: var(--surface); stroke-width: 3.5px; }
 .shape.unsupported .outline { stroke-dasharray: 2 3; stroke: var(--muted); }
-.flow .line { fill: none; stroke: var(--text); stroke-width: 1.5; }
-.flow .head { fill: var(--text); }
+.flow .line { fill: none; stroke: var(--flow); stroke-width: 1; stroke-linejoin: round; }
+.flow .head { fill: var(--flow); }
+svg.canvas { --flow: color-mix(in oklab, var(--text) 72%, var(--surface)); }
 .flow .hit { fill: none; stroke: transparent; stroke-width: 14; }
 /* State of an instance, drawn onto the diagram. */
 .shape.done .outline { stroke: var(--nickel); fill: var(--nickel-wash); }
 .shape.done .glyph { stroke: var(--nickel); }
 .shape.done .glyph.solid { fill: var(--nickel); }
-.flow.taken .line { stroke: var(--nickel); stroke-width: 2; }
+.flow.taken .line { stroke: var(--nickel); stroke-width: 1.5; }
 .flow.taken .head { fill: var(--nickel); }
-.shape.on .outline { stroke-width: 2.5; }
+.shape.on .outline { stroke-width: 1.8; }
 .shape.on.person .outline { stroke: var(--manganese); fill: var(--manganese-wash); }
 .shape.on.request .outline { stroke: var(--copper); fill: var(--copper-wash); }
 .shape.on.timer .outline { stroke: var(--copper); fill: var(--copper-wash); }
@@ -67,8 +68,8 @@ svg.canvas:focus-visible { outline-offset: -3px; }
 .badge.on rect { fill: var(--text); }
 .badge text { font: 600 11px/1 var(--font-body); fill: var(--surface); }
 .sheet .shape { cursor: pointer; }
-.shape.selected .outline { stroke: var(--cobalt); stroke-width: 2.5; }
-.flow.selected .line { stroke: var(--cobalt); stroke-width: 2.5; }
+.shape.selected .outline { stroke: var(--cobalt); stroke-width: 1.8; }
+.flow.selected .line { stroke: var(--cobalt); stroke-width: 1.8; }
 .flow.selected .head { fill: var(--cobalt); }
 
 /* ---- the modeler */
@@ -88,8 +89,8 @@ svg.canvas.editing .flow { cursor: pointer; }
 .pal-items button { justify-content: flex-start; gap: var(--s2); min-height: 28px; padding: 0 var(--s1); border-color: transparent; background: none; font-size: var(--step--1); text-align: left; white-space: normal; line-height: 1.15; }
 .pal-items button:hover { border-color: var(--line-strong); background: var(--surface); }
 .pal-items button[aria-pressed="true"] { border-color: var(--cobalt); background: var(--cobalt-wash); }
-.pal-icon { width: 28px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
-.pal-icon .thick { stroke-width: 2.4; }
+.pal-icon { width: 28px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+.pal-icon .thick { stroke-width: 2; }
 .pal-icon .solid { fill: currentColor; }
 .pal-icon .faint { stroke: var(--line-strong); }
 .pal-hint { margin-top: var(--s4); font-size: var(--step--1); line-height: 1.4; }

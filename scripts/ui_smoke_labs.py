@@ -33,7 +33,11 @@ def step(name, ok, detail=""):
 def shot(page, name):
     if shots:
         page.wait_for_timeout(250)
+        # Without the passing notices in the corner.
+        hide = "(v) => { const t = document.getElementById('toasts'); if (t) t.style.visibility = v; }"
+        page.evaluate(hide, "hidden")
         page.screenshot(path=str(shots / f"{name}.png"))
+        page.evaluate(hide, "")
 
 
 def watch(page, user):
@@ -46,7 +50,8 @@ def watch(page, user):
 
 
 def sign_in(browser, user, **context_options):
-    context = browser.new_context(**{"viewport": {"width": 1440, "height": 900}, **context_options})
+    # A fixed locale, so that dates read the same wherever this runs.
+    context = browser.new_context(**{"viewport": {"width": 1440, "height": 900}, "locale": "en-US", **context_options})
     page = context.new_page()
     watch(page, user)
     page.goto(base + "/", wait_until="networkidle")
@@ -92,7 +97,9 @@ with tempfile.TemporaryDirectory() as scratch, sync_playwright() as p:
     data_file = pathlib.Path(scratch) / "LIB map.csv"
     data_file.write_text("area,Pt,Pd,Ru\n1,42,31,27\n")
 
-    browser = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+    # In English where the browser takes its language from an argument
+    # (on macOS it follows the system's).
+    browser = p.chromium.launch(executable_path=chrome, args=["--no-sandbox", "--lang=en-US"])
     lena = sign_in(browser, "lena")
     ada = sign_in(browser, "ada")
 
