@@ -4,11 +4,11 @@
 
 Prof. Dr.-Ing. Helge Sören Stein
 
-## The original FINALES2
+## Contributors to the original FINALES 1 and FINALES 2
 
 finales-rs is a rewrite of FINALES2 and follows its design, API and data
-contracts. FINALES2 and FINALES2_schemas were created within the BIG-MAP
-project by:
+contracts. The following people contributed to the original FINALES 1 and
+FINALES 2 (including FINALES2_schemas) within the BIG-MAP project:
 
 * Monika Vogler
 * Simon Krarup Steensen
@@ -34,5 +34,6 @@ project by:
 * Nehzat Safei
 * Helge Sören Stein
 
-Their work is published under the MIT license (Copyright (c) BIG-MAP).
+FINALES2 and FINALES2_schemas are published under the MIT license
+(Copyright (c) BIG-MAP).
 `NOTICE.md` says which of its texts and files are included here.

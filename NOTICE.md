@@ -1,7 +1,7 @@
 # Where this comes from
 
-The people behind finales-rs and the original FINALES2 are named in
-`AUTHORS.md`.
+The author of finales-rs and the contributors to the original FINALES 1
+and FINALES 2 are named in `AUTHORS.md`.
 
 finales-rs is a rewrite in Rust of software published by the BIG-MAP project
 under the MIT license. Nothing of the Python code is included, but the design,
