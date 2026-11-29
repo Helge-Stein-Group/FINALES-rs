@@ -82,7 +82,7 @@ fn raw(url: &str, method: &str, path: &str, token: Option<&str>, body: &str) -> 
 impl World {
     /// `DELETE path` as `name`; the status of the reply.
     fn delete(&self, name: &str, path: &str) -> u16 {
-        let sign_in = obj! { "username" => name, "password" => format!("password-of-{name}") };
+        let sign_in = obj! { "username" => name, "password" => PASSWORD };
         let (_, reply) = raw(&self.server.url, "POST", "/user_management/authenticate", None, &sign_in.to_compact());
         let token = Json::parse(&reply).unwrap().str_at("access_token").unwrap().to_string();
         raw(&self.server.url, "DELETE", path, Some(&token), "").0
