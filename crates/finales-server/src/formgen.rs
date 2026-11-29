@@ -288,8 +288,14 @@ fn option(value: &Json) -> Json {
 const LONG_TEXT: [&str; 8] =
     ["comment", "comments", "note", "notes", "remark", "remarks", "description", "observations"];
 
+/// How many groups and lists a generated form nests; what lies deeper is
+/// entered as JSON. Well inside what [`crate::forms::check_form`] accepts.
+const MAX_NESTING: usize = 12;
+
 struct Builder {
     notes: Vec<String>,
+    /// How many groups and lists surround the fields being made.
+    depth: usize,
 }
 
 impl Builder {
@@ -300,14 +306,25 @@ impl Builder {
         let required: Vec<&str> =
             object.get("required").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).collect();
         let Some(properties) = object.get("properties").and_then(Json::as_object) else { return Vec::new() };
-        properties
+        self.depth += 1;
+        let made = properties
             .iter()
-            .map(|(key, raw)| {
+            .filter_map(|(key, raw)| {
+                // The name becomes the key of the field, and a key is a
+                // plain name (see `forms::check_form`).
+                if !crate::forms::usable_part(key) {
+                    self.notes.push(format!(
+                        "{path}{key} has no field: its name cannot be the key of a form field. Post it through the API instead."
+                    ));
+                    return None;
+                }
                 let (schema, nullable) = plain(raw);
                 let needed = enforce && !nullable && required.contains(&key);
-                self.field(key, &schema, needed, &member(limits, key), &format!("{path}{key}"))
+                Some(self.field(key, &schema, needed, &member(limits, key), &format!("{path}{key}")))
             })
-            .collect()
+            .collect();
+        self.depth -= 1;
+        made
     }
 
     fn field(&mut self, key: &str, schema: &Json, required: bool, limits: &Limits, path: &str) -> Json {
@@ -421,6 +438,9 @@ impl Builder {
                     }
                 }
             },
+            (Some("object" | "array"), _) if self.depth >= MAX_NESTING => {
+                self.as_json(&mut c, schema, path, "it lies deeper than a form nests")
+            }
             (Some("object"), _)
                 if schema.get("properties").and_then(Json::as_object).is_some_and(|p| !p.is_empty()) =>
             {
@@ -585,7 +605,7 @@ fn slug(text: &str) -> String {
 /// `limitations` member of a tenant's entry for the method: one set of
 /// limits or a list of alternative sets; `null` for none).
 pub fn components(schema: &Json, limitations: &Json) -> (Vec<Json>, Vec<String>) {
-    let mut builder = Builder { notes: Vec::new() };
+    let mut builder = Builder { notes: Vec::new(), depth: 0 };
     let resolved = schema::dereference(schema).unwrap_or_else(|problem| {
         builder
             .notes
@@ -736,6 +756,45 @@ mod tests {
                 "comment": {"type": "string"}
             }
         }"##)
+    }
+
+    #[test]
+    fn the_forms_of_the_published_capabilities_keep_to_the_rules_for_keys() {
+        let mut made = 0;
+        for capability in finales_schemas::capabilities() {
+            let spec = capability.to_json();
+            for (schema, purpose) in [
+                (&spec["json_schema_specifications"], Purpose::Request),
+                (&spec["json_schema_result_output"], Purpose::Result),
+            ] {
+                let form = form("Lab", capability.quantity, capability.method, schema, &Json::Null, purpose);
+                forms::check_form(&form.form).unwrap_or_else(|e| panic!("{}: {e}", form.id));
+                assert!(!form.notes.iter().any(|n| n.contains("has no field")), "{}: {:?}", form.id, form.notes);
+                made += 1;
+            }
+        }
+        assert!(made >= 4, "{made} forms");
+    }
+
+    #[test]
+    fn names_that_cannot_be_keys_and_bottomless_nesting_are_left_to_the_api() {
+        let odd = j(r#"{"type": "object", "properties": {
+            "InChIKey": {"type": "string"}, "SMILES": {"type": "string"}, "C-rate": {"type": "number"},
+            "__proto__": {"type": "string"}, "a.b": {"type": "string"}, "T (K)": {"type": "number"}
+        }}"#);
+        let (fields, notes) = components(&odd, &Json::Null);
+        let keys: Vec<&str> = fields.iter().filter_map(|c| c.str_at("key")).collect();
+        assert_eq!(keys, ["InChIKey", "SMILES", "C-rate"]);
+        assert_eq!(notes.iter().filter(|n| n.contains("has no field")).count(), 3, "{notes:?}");
+
+        // 40 objects inside each other: a form of bounded depth that passes.
+        let mut deep = j(r#"{"type": "object", "properties": {"leaf": {"type": "number"}}}"#);
+        for _ in 0..40 {
+            deep = obj! { "type" => "object", "properties" => obj! { "inner" => deep } };
+        }
+        let made = form("Lab", "depth", "test", &deep, &Json::Null, Purpose::Result);
+        forms::check_form(&made.form).unwrap();
+        assert!(made.notes.iter().any(|n| n.contains("deeper than a form nests")), "{:?}", made.notes);
     }
 
     #[test]

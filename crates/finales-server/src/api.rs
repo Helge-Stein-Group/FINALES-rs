@@ -594,6 +594,41 @@ fn identify(xml: &str) -> Option<(String, Option<String>)> {
     finales_bpmn::ProcessModel::parse(xml).ok().map(|m| (m.id, m.name))
 }
 
+/// A copy of what [`process::lint`] looks at besides the model: the
+/// capabilities, the tenants that offer them, the forms, and the newest
+/// version of every process (without its XML, which lint does not read).
+/// Made with the store locked, so that a model from a request can then be
+/// parsed and checked without holding anybody up. If lint comes to read
+/// another table, copy it here too.
+fn lint_view(db: &Db) -> Db {
+    let mut view = Db::in_memory();
+    for capability in db.capabilities.iter() {
+        view.capabilities.put(capability.clone());
+    }
+    for tenant in db.tenants.iter() {
+        view.tenants.put(tenant.clone());
+    }
+    for form in db.forms.iter() {
+        view.forms.put(form.clone());
+    }
+    for d in process::latest_definitions(db) {
+        view.definitions.put(Definition {
+            key: d.key.clone(),
+            process_id: d.process_id.clone(),
+            version: d.version,
+            name: d.name.clone(),
+            xml: String::new(),
+            deployed_at: d.deployed_at.clone(),
+            deployed_by: d.deployed_by.clone(),
+            model_id: d.model_id.clone(),
+            provides: d.provides.clone(),
+            warnings: Vec::new(),
+        });
+    }
+    let _ = view.commit();
+    view
+}
+
 fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]) -> Reply {
     if let Some(reply) = crate::extras::route(app, req, user, method, &segments[1..]) {
         return reply;
@@ -646,7 +681,20 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                 .query_param("topics")
                 .map(|t| t.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
                 .unwrap_or_default();
+            // A waiting request holds a thread and a connection, so each
+            // user has a few places to wait in and all users together a
+            // number below the connections the server takes. Beyond that
+            // the answer is what it would be had the time run out, and the
+            // client asks again. It comes after a second at most, not at
+            // once, or a client that asks again right away would spin.
+            let place = (wait > 0)
+                .then(|| {
+                    app.long_polls.enter(&user.username, app.config.max_long_polls_per_user, app.config.max_long_polls)
+                })
+                .flatten();
+            let wait = if place.is_some() { wait } else { wait.min(1) };
             let (sequence, topics) = app.changes.wait_for(since, Duration::from_secs(wait), &wanted);
+            drop(place);
             ok(obj! { "seq" => sequence, "topics" => topics })
         }
         ("GET", ["v1", "overview"]) => ok(overview(&app.lock(), user)),
@@ -1011,17 +1059,22 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
         }
         ("POST", ["v1", "forms", "evaluate"]) => {
             let value = body(req)?;
-            let db = app.lock();
+            // The store is locked only to copy the form and what it is
+            // shown with. Evaluating it (conditions, patterns, schemas, all
+            // of which may come from the request) happens after, so that
+            // however long it takes, nobody else waits for it.
             let (form, mut context) = match (value.get("form"), value.str_at("form_id"), value.str_at("task")) {
                 (Some(form @ Json::Obj(_)), _, _) => (form.clone(), Map::new()),
                 (_, Some(id), _) => (
-                    db.forms
+                    app.lock()
+                        .forms
                         .get(id)
                         .map(|f| f.schema.clone())
                         .ok_or_else(|| ApiError::not_found(format!("there is no form {id}")))?,
                     Map::new(),
                 ),
                 (_, _, Some(key)) => {
+                    let db = app.lock();
                     let task = db.tasks.get(key).ok_or_else(|| ApiError::not_found("there is no such task"))?;
                     (task.form.clone().unwrap_or_else(Json::object), process::task_context(&db, task))
                 }
@@ -1047,14 +1100,18 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
             let value = optional_body(req)?;
             let name =
                 value.str_at("name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("New process").to_string();
+            // A document from the request is parsed before the store is locked.
+            let given = match value.str_at("xml") {
+                Some(xml) => Some((
+                    xml,
+                    identify(xml)
+                        .ok_or_else(|| ApiError::invalid(&["body", "xml"], "this is not a readable BPMN 2.0 file"))?,
+                )),
+                None => None,
+            };
             let created = app.transact(|db| {
-                let (xml, process_id, name) = match value.str_at("xml") {
-                    Some(xml) => {
-                        let (id, model_name) = identify(xml).ok_or_else(|| {
-                            ApiError::invalid(&["body", "xml"], "this is not a readable BPMN 2.0 file")
-                        })?;
-                        (xml.to_string(), id, model_name.unwrap_or(name))
-                    }
+                let (xml, process_id, name) = match given {
+                    Some((xml, (id, model_name))) => (xml.to_string(), id, model_name.unwrap_or(name)),
                     None => {
                         let mut id = slug(&name);
                         if db.models.iter().any(|m| m.process_id == id) || process::latest_definition(db, &id).is_some()
@@ -1085,8 +1142,10 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
             let xml = value
                 .str_at("xml")
                 .ok_or_else(|| ApiError::invalid(&["body", "xml"], "the BPMN document is required"))?;
-            let db = app.lock();
-            match process::lint(&db, xml) {
+            // Parsed and checked against a copy of what lint looks up, not
+            // with the store locked: the document comes from the request.
+            let view = lint_view(&app.lock());
+            match process::lint(&view, xml) {
                 Ok((model, problems)) => ok(obj! {
                     "process_id" => model.id,
                     "name" => model.name,
@@ -1159,8 +1218,11 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                     .map(str::to_string)
                     .ok_or_else(|| ApiError::invalid(&["body", "xml"], "the BPMN document is required"))?
             };
+            // Parsed before the store is locked. (The deployment itself
+            // parses once more inside the transaction.)
+            let identity = identify(&xml);
             let outcome = app.transact(|db| {
-                let draft_id = identify(&xml).map(|(process_id, name)| {
+                let draft_id = identity.map(|(process_id, name)| {
                     // Keep a draft alongside, so the process can be opened
                     // in the modeler.
                     let existing = db.models.iter().find(|m| m.process_id == process_id).map(|m| m.id.clone());

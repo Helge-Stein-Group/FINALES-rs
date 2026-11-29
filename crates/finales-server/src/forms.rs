@@ -33,6 +33,56 @@ const DISPLAY_ONLY: [&str; 9] =
     ["text", "html", "image", "spacer", "separator", "button", "iframe", "table", "expression"];
 const CONTAINERS: [&str; 2] = ["group", "dynamiclist"];
 const MAX_DEPTH: usize = 16;
+/// The most parts a dotted key may have, counted from the top of the form
+/// (the paths of the groups and lists around a field included).
+pub const MAX_KEY_PARTS: usize = 16;
+/// The most components a form may hold, at all levels together.
+pub const MAX_COMPONENTS: usize = 2_000;
+const MAX_PART_CHARS: usize = 100;
+/// Names a browser gives a meaning of its own on every object.
+const RESERVED_PARTS: [&str; 3] = ["__proto__", "constructor", "prototype"];
+
+/// Whether `part` can be one part of a key or path: a letter or `_`, then
+/// letters, digits, `_` and `-`.
+pub fn usable_part(part: &str) -> bool {
+    let mut bytes = part.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && part.len() <= MAX_PART_CHARS
+        && !RESERVED_PARTS.contains(&part)
+}
+
+/// The number of parts of the dotted `path`, those `above` it included, if
+/// a form may use it there. Stored forms were checked more strictly (see
+/// [`check_form`]); this is what evaluation insists on for any form.
+fn parts_of(path: &str, above: usize) -> Option<usize> {
+    let mut count = above;
+    for part in path.split('.') {
+        count += 1;
+        if count > MAX_KEY_PARTS || part.is_empty() || RESERVED_PARTS.contains(&part) {
+            return None;
+        }
+    }
+    Some(count)
+}
+
+/// Checks a key or path of the component called `label` and returns the
+/// number of its parts, those above it included.
+fn check_path(label: &str, what: &str, path: &str, above: usize) -> Result<usize, String> {
+    if path.split('.').count() > MAX_KEY_PARTS {
+        return Err(format!("\"{label}\": the {what} has more than {MAX_KEY_PARTS} parts"));
+    }
+    if let Some(part) = path.split('.').find(|part| !usable_part(part)) {
+        return Err(if RESERVED_PARTS.contains(&part) {
+            format!("\"{label}\": the {what} must not contain {part}")
+        } else {
+            format!(
+                "\"{label}\": the {what} is not usable; each part between dots starts with a letter or _ and holds letters, digits, _ and - only"
+            )
+        });
+    }
+    parts_of(path, above).ok_or_else(|| format!("\"{label}\": the {what} has more than {MAX_KEY_PARTS} parts"))
+}
 
 fn components(node: &Json) -> &[Json] {
     node.get("components").and_then(Json::as_array).map_or(&[], Vec::as_slice)
@@ -54,15 +104,27 @@ pub fn check_form(form: &Json) -> Result<(), String> {
     if form.get("components").and_then(Json::as_array).is_none() {
         return Err("a form needs a \"components\" list".into());
     }
-    let mut keys = Vec::new();
-    check_components(components(form), "", &mut keys, 0)
+    let mut seen = Seen { keys: std::collections::BTreeSet::new(), components: 0 };
+    check_components(components(form), "", &mut seen, 0)
 }
 
-fn check_components(list: &[Json], prefix: &str, keys: &mut Vec<String>, depth: usize) -> Result<(), String> {
+/// What [`check_form`] has come across so far.
+struct Seen {
+    keys: std::collections::BTreeSet<String>,
+    components: usize,
+}
+
+fn check_components(list: &[Json], prefix: &str, seen: &mut Seen, depth: usize) -> Result<(), String> {
     if depth > MAX_DEPTH {
         return Err("the form is nested too deeply".into());
     }
+    // The parts of the paths around these components.
+    let above = prefix.split('.').count() - 1;
     for (index, component) in list.iter().enumerate() {
+        seen.components += 1;
+        if seen.components > MAX_COMPONENTS {
+            return Err(format!("a form holds at most {MAX_COMPONENTS} components"));
+        }
         let kind = component.str_at("type").ok_or_else(|| format!("component {} has no \"type\"", index + 1))?;
         let label = component.str_at("label").filter(|l| !l.is_empty()).unwrap_or(kind);
         if let Some(condition) = component.pointer("/conditional/hide").and_then(Json::as_str) {
@@ -77,18 +139,21 @@ fn check_components(list: &[Json], prefix: &str, keys: &mut Vec<String>, depth: 
         }
         if CONTAINERS.contains(&kind) {
             let nested = match path_of(component) {
-                Some(path) => format!("{prefix}{path}."),
+                Some(path) => {
+                    check_path(label, "path", path, above)?;
+                    format!("{prefix}{path}.")
+                }
                 None if kind == "dynamiclist" => return Err(format!("\"{label}\": a list needs a path")),
                 None => prefix.to_string(),
             };
-            check_components(components(component), &nested, keys, depth + 1)?;
+            check_components(components(component), &nested, seen, depth + 1)?;
         } else if !DISPLAY_ONLY.contains(&kind) {
             let key = key_of(component).ok_or_else(|| format!("\"{label}\" ({kind}) needs a key"))?;
+            check_path(label, "key", key, above)?;
             let full = format!("{prefix}{key}");
-            if keys.contains(&full) {
+            if !seen.keys.insert(full.clone()) {
                 return Err(format!("the key {full} is used by more than one field"));
             }
-            keys.push(full);
         }
     }
     Ok(())
@@ -121,21 +186,23 @@ impl Shape {
         }
     }
 
-    /// Adds a field at a dotted path such as `sample.id`.
+    /// Adds a field at a dotted path such as `sample.id`. A loop, not a
+    /// recursion: the path comes from whoever wrote the form.
     fn add(&mut self, path: &str, schema: Json, required: bool) {
-        match path.split_once('.') {
-            Some((head, rest)) => {
-                if required && !self.required.iter().any(|r| r == head) {
-                    self.required.push(head.to_string());
-                }
-                self.nested(head).add(rest, schema, required);
-            }
-            None => {
+        let mut shape = self;
+        let mut parts = path.split('.').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
                 if required {
-                    self.required.push(path.to_string());
+                    shape.required.push(part.to_string());
                 }
-                self.properties.push((path.to_string(), Property::Leaf(schema)));
+                shape.properties.push((part.to_string(), Property::Leaf(schema)));
+                return;
             }
+            if required && !shape.required.iter().any(|r| r == part) {
+                shape.required.push(part.to_string());
+            }
+            shape = shape.nested(part);
         }
     }
 
@@ -337,6 +404,8 @@ fn field_schema(component: &Json, kind: &str, required: bool) -> Json {
 struct Walker<'a> {
     scope: Scope<'a>,
     hidden: Vec<String>,
+    /// How many more components are looked at (see [`MAX_COMPONENTS`]).
+    left: usize,
 }
 
 impl Walker<'_> {
@@ -352,26 +421,39 @@ impl Walker<'_> {
         hidden
     }
 
-    fn walk(&mut self, list: &[Json], shape: &mut Shape, depth: usize) {
+    /// `above` counts the parts of the paths around `list`. A form that
+    /// was not checked (one sent along for a preview) may break the rules
+    /// of [`check_form`]: what is too deep, too much or not a usable key
+    /// is left out instead of being followed.
+    fn walk(&mut self, list: &[Json], shape: &mut Shape, depth: usize, above: usize) {
         if depth > MAX_DEPTH {
             return;
         }
         for component in list {
+            if self.left == 0 {
+                return;
+            }
+            self.left -= 1;
             let Some(kind) = component.str_at("type") else { continue };
             if self.is_hidden(component) {
                 continue;
             }
             match kind {
-                "group" => self.walk(components(component), shape.at(path_of(component)), depth + 1),
+                "group" => {
+                    let path = path_of(component);
+                    let Some(parts) = path.map_or(Some(above), |path| parts_of(path, above)) else { continue };
+                    self.walk(components(component), shape.at(path), depth + 1, parts);
+                }
                 "dynamiclist" => {
                     let Some(path) = path_of(component) else { continue };
+                    let Some(parts) = parts_of(path, above) else { continue };
                     let mut item = Shape::default();
-                    self.walk(components(component), &mut item, depth + 1);
+                    self.walk(components(component), &mut item, depth + 1, parts);
                     shape.add(path, obj! { "type" => "array", "items" => item.to_schema() }, false);
                 }
                 kind if DISPLAY_ONLY.contains(&kind) => {}
                 kind => {
-                    let Some(key) = key_of(component) else { continue };
+                    let Some(key) = key_of(component).filter(|key| parts_of(key, above).is_some()) else { continue };
                     let required = component.pointer("/validate/required").and_then(Json::as_bool) == Some(true)
                         && component.get("readonly").and_then(Json::as_bool) != Some(true)
                         && component.get("disabled").and_then(Json::as_bool) != Some(true);
@@ -430,9 +512,10 @@ pub struct Evaluation {
 /// which conditions may refer to.
 pub fn evaluate(form: &Json, data: &Map, context: &Map) -> Evaluation {
     let cleaned = without_blanks(data);
-    let mut walker = Walker { scope: Scope::new().layer(context).layer(&cleaned), hidden: Vec::new() };
+    let mut walker =
+        Walker { scope: Scope::new().layer(context).layer(&cleaned), hidden: Vec::new(), left: MAX_COMPONENTS };
     let mut shape = Shape::default();
-    walker.walk(components(form), &mut shape, 0);
+    walker.walk(components(form), &mut shape, 0, 0);
     let hidden = walker.hidden;
     let schema = shape.to_schema();
     let projected = shape.project(&cleaned);
@@ -596,5 +679,85 @@ mod tests {
             let error = check_form(&j(form)).unwrap_err();
             assert!(error.contains(reason), "{form}: {error}");
         }
+    }
+
+    fn field(key: &str) -> Json {
+        obj! { "components" => vec![obj! { "type" => "textfield", "label" => "Name", "key" => key }] }
+    }
+
+    #[test]
+    fn keys_are_plain_names_with_a_bounded_number_of_parts() {
+        for key in ["InChIKey", "SMILES", "sample.id", "_private", "run-2", "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p"] {
+            assert_eq!(check_form(&field(key)), Ok(()), "{key}");
+        }
+        for (key, reason) in [
+            ("__proto__.polluted", "must not contain __proto__"),
+            ("a.constructor.b", "must not contain constructor"),
+            ("prototype", "must not contain prototype"),
+            ("a..b", "not usable"),
+            (".a", "not usable"),
+            ("2nd", "not usable"),
+            ("with space", "not usable"),
+            ("a[0]", "not usable"),
+            ("a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q", "more than 16 parts"),
+        ] {
+            let error = check_form(&field(key)).unwrap_err();
+            assert!(error.contains(reason), "{key}: {error}");
+        }
+        // The paths of groups and lists follow the same rules and count.
+        let nested = |path: &str, key: &str| {
+            obj! { "components" => vec![obj! { "type" => "group", "label" => "Group", "path" => path, "components" => vec![obj! { "type" => "number", "key" => key }] }] }
+        };
+        assert_eq!(check_form(&nested("a.b", "c")), Ok(()));
+        assert!(check_form(&nested("__proto__", "c")).unwrap_err().contains("the path must not contain"));
+        assert!(check_form(&nested("a.b.c.d.e.f.g.h", "i.j.k.l.m.n.o.p.q")).unwrap_err().contains("more than 16"));
+        // And there is an end to how much a form holds.
+        let many = |n: usize| {
+            let fields: Vec<Json> = (0..n).map(|i| obj! { "type" => "number", "key" => format!("f{i}") }).collect();
+            obj! { "components" => fields }
+        };
+        assert_eq!(check_form(&many(MAX_COMPONENTS)), Ok(()));
+        assert!(check_form(&many(MAX_COMPONENTS + 1)).unwrap_err().contains("at most 2000 components"));
+    }
+
+    /// A form that was never checked is evaluated all the same (a preview
+    /// in the form editor): what breaks the rules is left out.
+    #[test]
+    fn an_unchecked_form_cannot_overflow_the_stack_or_name_reserved_keys() {
+        let deep = vec!["a"; 200_000].join(".");
+        let form = obj! { "components" => vec![
+            obj! { "type" => "textfield", "key" => deep.as_str(), "validate" => obj! { "required" => true } },
+            obj! { "type" => "textfield", "key" => "__proto__.x" },
+            obj! { "type" => "group", "path" => deep.as_str(), "components" => vec![obj! { "type" => "number", "key" => "n" }] },
+            obj! { "type" => "dynamiclist", "path" => "constructor", "components" => vec![obj! { "type" => "number", "key" => "n" }] },
+            obj! { "type" => "number", "key" => "kept" },
+        ] };
+        let evaluation = evaluate(&form, &map(r#"{"kept": 1, "__proto__": {"x": "y"}}"#), &Map::new());
+        assert_eq!(evaluation.schema["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(Json::Obj(evaluation.data), j(r#"{"kept": 1}"#));
+        assert!(evaluation.violations.is_empty());
+
+        // 16 parts are followed, in a loop.
+        let sixteen = "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p";
+        let evaluation = evaluate(&field(sixteen), &Map::new(), &Map::new());
+        assert!(evaluation.schema.pointer("/properties/a/properties/b/properties/c").is_some());
+
+        // No more than the first 2,000 components are looked at.
+        let fields: Vec<Json> = (0..5000).map(|i| obj! { "type" => "number", "key" => format!("f{i}") }).collect();
+        let evaluation = evaluate(&obj! { "components" => fields }, &Map::new(), &Map::new());
+        assert_eq!(evaluation.schema["properties"].as_object().unwrap().len(), MAX_COMPONENTS);
+    }
+
+    #[test]
+    fn the_example_forms_pass() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/forms");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let form = j(&std::fs::read_to_string(&path).unwrap());
+            assert_eq!(check_form(&form), Ok(()), "{}", path.display());
+            checked += 1;
+        }
+        assert!(checked >= 10);
     }
 }

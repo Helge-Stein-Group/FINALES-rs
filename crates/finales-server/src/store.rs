@@ -44,6 +44,55 @@ fn io_error(context: &str, path: &Path, e: io::Error) -> StoreError {
     StoreError(format!("{context} {}: {e}", path.display()))
 }
 
+// What the server keeps on disk (the journal with every password hash, the
+// snapshot, the attachments) is for the account it runs as and nobody
+// else. On Unix directories are created with mode 0700 and files with
+// 0600, at creation and not by a change afterwards. On Windows there is
+// nothing to do here: a new directory or file takes the access list of the
+// folder it is made in, which is for the administrator to set.
+
+/// Creates `dir`, and what is missing above it, for this account alone.
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// Options that create a file for this account alone.
+pub fn private_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+}
+
+/// Closes a data directory that others can get into. Whatever modes the
+/// files inside have, nobody else reaches them then. Returns whether a
+/// change was needed.
+#[cfg(unix)]
+pub fn close_to_others(dir: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(dir)?.permissions().mode();
+    if mode & 0o077 == 0 {
+        return Ok(false);
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+pub fn close_to_others(_dir: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// A table of rows keyed by string.
 pub struct Table<T: Entity> {
     rows: BTreeMap<String, T>,
@@ -298,9 +347,20 @@ impl Db {
 
     /// Opens (or creates) the store in `dir`.
     pub fn open(dir: &Path, fsync: bool) -> Result<Db, StoreError> {
-        fs::create_dir_all(dir).map_err(|e| io_error("cannot create", dir, e))?;
+        create_private_dir(dir).map_err(|e| io_error("cannot create", dir, e))?;
+        match close_to_others(dir) {
+            Ok(true) => eprintln!(
+                "finales: the data directory {} was open to other users; it is now for this account alone (mode 0700)",
+                dir.display()
+            ),
+            Ok(false) => {}
+            Err(e) => eprintln!(
+                "finales: the data directory {} is open to other users and cannot be closed: {e}",
+                dir.display()
+            ),
+        }
         let lock_path = dir.join("LOCK");
-        let lock = OpenOptions::new()
+        let lock = private_file()
             .create(true)
             .truncate(false)
             .write(true)
@@ -360,7 +420,7 @@ impl Db {
                 file.set_len(good as u64).map_err(|e| io_error("cannot repair", &journal_path, e))?;
             }
         }
-        let file = OpenOptions::new()
+        let file = private_file()
             .create(true)
             .append(true)
             .open(&journal_path)
@@ -466,14 +526,17 @@ impl Db {
         let snapshot = obj! { "commit" => self.commit_number, "tables" => Json::Obj(self.tables.snapshot()) };
         let tmp = journal.dir.join("snapshot.tmp");
         let target = journal.dir.join(SNAPSHOT);
-        let mut file = File::create(&tmp).map_err(|e| io_error("cannot create", &tmp, e))?;
+        // Removed first: a file left by a crash keeps the mode it has.
+        let _ = fs::remove_file(&tmp);
+        let mut file =
+            private_file().write(true).create_new(true).open(&tmp).map_err(|e| io_error("cannot create", &tmp, e))?;
         file.write_all(snapshot.to_compact().as_bytes()).map_err(|e| io_error("cannot write", &tmp, e))?;
         file.sync_all().map_err(|e| io_error("cannot sync", &tmp, e))?;
         fs::rename(&tmp, &target).map_err(|e| io_error("cannot replace", &target, e))?;
         // From here on the snapshot covers every journal entry, so a crash
         // before the truncation below is harmless: replay skips them.
         let path = journal.dir.join(JOURNAL);
-        journal.file = OpenOptions::new()
+        journal.file = private_file()
             .create(true)
             .write(true)
             .truncate(true)
@@ -603,6 +666,35 @@ mod tests {
         let db = Db::open(&dir, true).unwrap();
         assert_eq!(db.users.iter().map(|u| u.username.as_str()).collect::<Vec<_>>(), ["ada"]);
         assert!(dir.join(SNAPSHOT).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_store_is_for_its_account_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let dir = std::env::temp_dir().join(format!("finales-store-private-{}", finales_core::crypto::uuid4()));
+        {
+            let mut db = Db::open(&dir.join("nested"), false).unwrap();
+            db.users.put(user("ada"));
+            db.commit().unwrap();
+            db.compact().unwrap();
+        }
+        assert_eq!((mode(&dir), mode(&dir.join("nested"))), (0o700, 0o700));
+        for file in ["LOCK", JOURNAL, SNAPSHOT] {
+            assert_eq!(mode(&dir.join("nested").join(file)), 0o600, "{file}");
+        }
+
+        // A directory from before, open to everybody, is closed on start.
+        let old = dir.join("old");
+        fs::create_dir(&old).unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(close_to_others(&old).unwrap());
+        assert!(!close_to_others(&old).unwrap(), "once");
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o750)).unwrap();
+        drop(Db::open(&old, false).unwrap());
+        assert_eq!(mode(&old), 0o700);
         fs::remove_dir_all(&dir).unwrap();
     }
 

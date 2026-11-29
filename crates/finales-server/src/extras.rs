@@ -228,7 +228,58 @@ fn upload_error(error: crate::uploads::UploadError) -> ApiError {
             status: 413,
             detail: Json::from(format!("this server takes files of up to {} MiB", limit / (1024 * 1024))),
         },
+        TooMany(limit) => over_limit(format!(
+            "you have {limit} uploads open, the most a user may have at a time; finish or cancel one first"
+        )),
+        Full => storage_error(crate::blobs::DISK_FULL.to_string()),
         Io(message) => ApiError::internal(message),
+    }
+}
+
+/// A limit on what is kept was reached: 413 and a sentence that names it.
+fn over_limit(message: String) -> ApiError {
+    ApiError { status: 413, detail: Json::from(message) }
+}
+
+/// A file could not be stored. A full disk is not a fault of the server
+/// program: 507, so that a client can tell it apart.
+fn storage_error(message: String) -> ApiError {
+    if message == crate::blobs::DISK_FULL {
+        ApiError::new(507, message)
+    } else {
+        ApiError::internal(message)
+    }
+}
+
+/// Refuses `more` bytes for `user` if their files would then take more
+/// than a user may keep: the attachments they added and the uploads they
+/// have open (see `Config::user_quota_bytes`). Administrators are exempt.
+fn check_quota(app: &App, user: &User, more: u64) -> Result<(), ApiError> {
+    let quota = app.config.user_quota_bytes;
+    if quota == 0 || user.is_admin() {
+        return Ok(());
+    }
+    let kept: u64 = app.lock().attachments.iter().filter(|a| a.created_by == user.username).map(|a| a.size).sum();
+    let (_, open) = app.uploads.usage(&user.username);
+    if kept.saturating_add(open).saturating_add(more) > quota {
+        return Err(over_limit(format!(
+            "your files would take more than the {} a user may keep on this server; remove some first",
+            nomad::amount(quota)
+        )));
+    }
+    Ok(())
+}
+
+/// Removes the stored content of `digests` that no attachment names any
+/// more. Content is kept once per digest, so the rows are looked at with
+/// the store locked: no attachment that names it can be committed in
+/// between, and one that is on its way holds on to its content.
+fn remove_unreferenced(app: &App, digests: &[String]) {
+    for digest in digests {
+        let db = app.lock();
+        if !db.attachments.iter().any(|a| a.sha256 == *digest) {
+            app.blobs.remove(digest);
+        }
     }
 }
 
@@ -255,6 +306,7 @@ fn begin_upload(app: &App, req: &HttpRequest, user: &User) -> Reply {
         return Err(ApiError::invalid(&["body", "target_kind"], "use task, instance, request, note, form or none"));
     }
     let size = value.get("size").filter(|s| !s.is_null());
+    let mut announced = 0;
     if let Some(size) = size {
         let size = size
             .as_i64()
@@ -263,7 +315,10 @@ fn begin_upload(app: &App, req: &HttpRequest, user: &User) -> Reply {
         if size as u64 > app.uploads.max_bytes {
             return Err(upload_error(crate::uploads::UploadError::TooLarge(app.uploads.max_bytes)));
         }
+        announced = size as u64;
     }
+    // What is announced is set aside at once; what is not, chunk by chunk.
+    check_quota(app, user, announced)?;
     let sha256 = value.str_at("sha256").map(str::to_ascii_lowercase);
     if sha256.as_ref().is_some_and(|d| d.len() != 64 || !d.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(ApiError::invalid(&["body", "sha256"], "give the SHA-256 as 64 hexadecimal digits"));
@@ -281,7 +336,7 @@ fn begin_upload(app: &App, req: &HttpRequest, user: &User) -> Reply {
         "created_by" => user.username,
     };
     let meta = meta.as_object().cloned().unwrap_or_default();
-    app.uploads.begin(&id, meta.clone()).map_err(upload_error)?;
+    app.uploads.begin(&id, meta.clone(), app.config.max_open_uploads_per_user).map_err(upload_error)?;
     ok(upload_json(&id, 0, &meta))
 }
 
@@ -305,6 +360,9 @@ fn finish_upload(app: &App, req: &HttpRequest, id: &str, user: &User) -> Reply {
             return Err(ApiError::conflict(format!("{offset} of {size} bytes have arrived; send the rest first")));
         }
     }
+    // The upload is counted already; this refuses one that grew past the
+    // quota some other way (a lowered quota, requests in parallel).
+    check_quota(app, user, 0)?;
     let done = app.uploads.finish(id).map_err(upload_error)?;
     if let Some(expected) = given.as_deref().or(done.meta.get("sha256").and_then(Json::as_str)) {
         if expected != done.sha256 {
@@ -321,7 +379,14 @@ fn finish_upload(app: &App, req: &HttpRequest, id: &str, user: &User) -> Reply {
         _ if is_hdf5(&done.path) => "application/x-hdf5".to_string(),
         _ => "application/octet-stream".to_string(),
     };
-    app.blobs.adopt(&done.path, &done.sha256).map_err(ApiError::internal)?;
+    // Held until the attachment is committed: the removal of another
+    // attachment with the same content must not take the file away. The
+    // file is synced to disk in `adopt`, before the row that names it.
+    let held = app.blobs.hold(&done.sha256);
+    if let Err(message) = app.blobs.adopt(&done.path, &done.sha256) {
+        let _ = std::fs::remove_file(&done.path);
+        return Err(storage_error(message));
+    }
     let now = Timestamp::now();
     let attachment = Attachment {
         id: uuid7(now),
@@ -335,10 +400,15 @@ fn finish_upload(app: &App, req: &HttpRequest, id: &str, user: &User) -> Reply {
         created_by: user.username.clone(),
         created_at: now.to_rfc3339(),
     };
-    app.transact(|db| {
+    let committed = app.transact(|db| {
         db.attachments.put(attachment.clone());
         Ok(())
-    })?;
+    });
+    drop(held);
+    if let Err(error) = committed {
+        remove_unreferenced(app, std::slice::from_ref(&attachment.sha256));
+        return Err(error);
+    }
     ok(attachment.to_json())
 }
 
@@ -383,7 +453,11 @@ fn upload(app: &App, req: &HttpRequest, user: &User) -> Reply {
         .and_then(|t| t.split(';').next())
         .map(|t| t.trim().to_ascii_lowercase())
         .filter(|t| !t.is_empty());
-    let sha256 = app.blobs.put(&req.body).map_err(ApiError::internal)?;
+    check_quota(app, user, req.body.len() as u64)?;
+    // Synced to disk before the row that names it is committed, and held
+    // until then (see `finish_upload`).
+    let held = app.blobs.put_held(&req.body).map_err(storage_error)?;
+    let sha256 = held.digest().to_string();
     let now = Timestamp::now();
     let attachment = Attachment {
         id: uuid7(now),
@@ -397,10 +471,15 @@ fn upload(app: &App, req: &HttpRequest, user: &User) -> Reply {
         created_by: user.username.clone(),
         created_at: now.to_rfc3339(),
     };
-    app.transact(|db| {
+    let committed = app.transact(|db| {
         db.attachments.put(attachment.clone());
         Ok(())
-    })?;
+    });
+    drop(held);
+    if let Err(error) = committed {
+        remove_unreferenced(app, std::slice::from_ref(&attachment.sha256));
+        return Err(error);
+    }
     ok(attachment.to_json())
 }
 
@@ -616,9 +695,19 @@ fn work_context(db: &Db, request: &Request, tenant: &Tenant, method: &str) -> Ma
     context
 }
 
-/// Posts the result of a request from what a member of a human tenant
-/// entered into the tenant's form for the capability.
-fn answer(db: &mut Db, settings: process::Settings, id: &str, value: &Json, user: &User) -> Result<String, ApiError> {
+/// What an answer is checked against: the request, the tenant and method
+/// it is given for, the tenant's form and the variables it is shown with.
+struct Answering {
+    request: Request,
+    tenant: Tenant,
+    method: String,
+    form: Json,
+    context: Map,
+}
+
+/// Who answers `id` with what form. Looks things up and copies them;
+/// evaluating the form is left to the caller, with the store unlocked.
+fn answering(db: &Db, id: &str, value: &Json, user: &User) -> Result<Answering, ApiError> {
     let request = db.requests.get(id).cloned().ok_or_else(|| ApiError::not_found("there is no such request"))?;
     let tenant = human_tenant_for(db, user, &request, value.str_at("tenant_uuid"))?.clone();
     if !matches!(work_state(&request, &tenant, user), Some("open" | "mine")) && !user.is_admin() {
@@ -645,8 +734,21 @@ fn answer(db: &mut Db, settings: process::Settings, id: &str, value: &Json, user
             ))
         })?,
     };
-    let submitted = value.get("variables").and_then(Json::as_object).cloned().unwrap_or_default();
     let context = work_context(db, &request, &tenant, &method);
+    Ok(Answering { request, tenant, method, form, context })
+}
+
+/// Posts the result of a request from what a member of a human tenant
+/// entered into the tenant's form for the capability.
+///
+/// What was entered is checked against the form before the store is
+/// locked for writing: evaluating a form (its conditions, patterns and
+/// schemas) on data from a request must not hold everybody else up. The
+/// transaction then makes sure that the request is still waiting for the
+/// same tenant, method and form.
+fn answer(app: &App, settings: process::Settings, id: &str, value: &Json, user: &User) -> Result<String, ApiError> {
+    let Answering { form, context, method, .. } = answering(&app.lock(), id, value, user)?;
+    let submitted = value.get("variables").and_then(Json::as_object).cloned().unwrap_or_default();
     let data = crate::forms::validate_submission(&form, &submitted, &context).map_err(|violations| {
         let entries = violations
             .iter()
@@ -658,6 +760,23 @@ fn answer(db: &mut Db, settings: process::Settings, id: &str, value: &Json, user
             .collect();
         ApiError { status: 422, detail: Json::Arr(entries) }
     })?;
+    app.transact(|db| {
+        let now = answering(db, id, value, user)?;
+        if now.form != form || now.method != method {
+            return Err(ApiError::conflict("the form for this request has changed; open it again"));
+        }
+        post_answer(db, settings, now, data, user)
+    })
+}
+
+fn post_answer(
+    db: &mut Db,
+    settings: process::Settings,
+    answering: Answering,
+    data: Map,
+    user: &User,
+) -> Result<String, ApiError> {
+    let Answering { request, tenant, method, .. } = answering;
     let mut parameters = Map::new();
     parameters.insert(method.as_str(), request.parameters[method.as_str()].clone());
     let new = broker::NewResult {
@@ -749,6 +868,12 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
                 }
                 None => at,
             };
+            // Room that was not set aside when the upload began.
+            let counted = meta.get("size").and_then(Json::as_i64).map_or(0, |size| size.max(0) as u64).max(at);
+            let more = offset.saturating_add(req.body.len() as u64).saturating_sub(counted);
+            if more > 0 {
+                check_quota(app, user, more)?;
+            }
             let offset = app.uploads.append(id, offset, &req.body).map_err(upload_error)?;
             ok(upload_json(id, offset, &meta))
         })(),
@@ -767,9 +892,13 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
                     return Err(ApiError::forbidden("only whoever added a file can remove it"));
                 }
                 db.attachments.remove(id);
-                Ok(())
+                Ok(attachment.sha256)
             })
-            .and_then(|()| ok(obj! { "deleted" => *id })),
+            .and_then(|digest| {
+                // The file goes with the last attachment that names it.
+                remove_unreferenced(app, &[digest]);
+                ok(obj! { "deleted" => *id })
+            }),
         ("GET", ["v1", "journal"]) => (|| {
             let db = app.lock();
             if flag(req, "mine", false)? {
@@ -838,19 +967,22 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
                 if note.created_by != user.username && !user.is_admin() {
                     return Err(ApiError::forbidden("only its author can remove a note"));
                 }
-                let files: Vec<String> = db
+                let files: Vec<(String, String)> = db
                     .attachments
                     .iter()
                     .filter(|a| a.target_kind == "note" && a.target_id == *id)
-                    .map(|a| a.id.clone())
+                    .map(|a| (a.id.clone(), a.sha256.clone()))
                     .collect();
-                for file in files {
-                    db.attachments.remove(&file);
+                for (file, _) in &files {
+                    db.attachments.remove(file);
                 }
                 db.notes.remove(id);
-                Ok(())
+                Ok(files.into_iter().map(|(_, digest)| digest).collect::<Vec<_>>())
             })
-            .and_then(|()| ok(obj! { "deleted" => *id })),
+            .and_then(|digests| {
+                remove_unreferenced(app, &digests);
+                ok(obj! { "deleted" => *id })
+            }),
 
         // ---- the work of human tenants
         ("GET", ["v1", "work"]) => ok(work(&app.lock(), user)),
@@ -949,7 +1081,7 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
         ("POST", ["v1", "work", id, "answer"]) => (|| {
             let id = uuid(id)?;
             let value = body(req)?;
-            let result = app.transact(|db| answer(db, settings, &id, &value, user))?;
+            let result = answer(app, settings, &id, &value, user)?;
             ok(obj! { "result" => result })
         })(),
 
@@ -1119,8 +1251,8 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
 
         // ---- records and replay
         ("GET", ["v1", "instances", key, "record"]) => (|| {
-            let db = app.lock();
-            let found = record::instance_record(&db, key, Some(user))
+            // Collected with the store locked, written out without.
+            let found = record::instance_record(&app.lock(), key, Some(user))
                 .ok_or_else(|| ApiError::not_found("there is no such process instance"))?;
             Ok(Response::bytes(200, "application/json", found.to_pretty().into_bytes())
                 .header("content-disposition", format!("attachment; filename=\"{key}.record.json\""))
@@ -1157,13 +1289,27 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
             if scope.all {
                 admin(user)?;
             }
-            let mut db = app.lock();
-            // The export names elements by what the models call them.
-            let keys: Vec<String> = db.definitions.iter().map(|d| d.key.clone()).collect();
-            for key in keys {
-                let _ = process::model_of(&mut db, &key);
-            }
-            let bytes = nomad::export(&db, &app.blobs, &scope, settings.now).map_err(ApiError::bad_request)?;
+            let limits = nomad::Limits {
+                max_file_bytes: app.config.export_max_file_bytes,
+                max_total_bytes: app.config.export_max_total_bytes,
+            };
+            // An export is put together in memory, up to `max_total_bytes`
+            // of it: one at a time, the next one waits.
+            static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one_at_a_time = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+            // The entries are written from the rows with the store locked.
+            // The attachments are read after it is unlocked again, and
+            // none of them that is above the limit.
+            let prepared = {
+                let mut db = app.lock();
+                // The export names elements by what the models call them.
+                let keys: Vec<String> = db.definitions.iter().map(|d| d.key.clone()).collect();
+                for key in keys {
+                    let _ = process::model_of(&mut db, &key);
+                }
+                nomad::prepare(&db, &app.blobs, &scope, settings.now, limits).map_err(ApiError::bad_request)?
+            };
+            let bytes = prepared.finish(&app.blobs).map_err(ApiError::bad_request)?;
             Ok(Response::bytes(200, "application/zip", bytes)
                 .header("content-disposition", "attachment; filename=\"finales-export.zip\"")
                 .header("cache-control", "no-store"))
