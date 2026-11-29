@@ -3,14 +3,26 @@
 //! Signs in with a username and password, keeps the bearer token until it
 //! is refused, and exchanges JSON. Plain HTTP only: the standard library
 //! has no TLS, so a tenant that must cross an untrusted network should
-//! connect through a local TLS-terminating proxy or tunnel.
+//! connect through a local TLS-terminating proxy or tunnel (or use the
+//! Python client, which speaks HTTPS).
+//!
+//! What the server sends is not trusted with memory or time: an answer
+//! may be at most [`Client::max_response`] bytes and take at most
+//! [`Client::deadline`], and redirects are not followed.
 
 use finales_core::{obj, Json};
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The largest answer that is read: a part of a ranged download is at
+/// most 8 MiB, so this is ample.
+const MAX_RESPONSE: usize = (64 << 20) + (64 << 10);
+/// The bounds of an upload part, whatever size the server asks for.
+const CHUNK_MIN: i64 = 64 << 10;
+const CHUNK_MAX: i64 = 64 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientError {
@@ -41,7 +53,48 @@ pub struct Client {
     username: String,
     password: String,
     token: Mutex<Option<String>>,
+    /// How long one read or write may stall.
     pub timeout: Duration,
+    /// How long one exchange (request and answer) may take in all.
+    pub deadline: Duration,
+    /// The largest answer, headers included, that is read.
+    pub max_response: usize,
+}
+
+/// An id as one segment of a path: everything that could end the segment
+/// or the path is percent-encoded.
+pub fn segment(id: &str) -> String {
+    encode(id)
+}
+
+/// The size of an upload part: the server's wish, within bounds.
+fn chunk_size(wanted: Option<i64>) -> usize {
+    wanted.unwrap_or(8 << 20).clamp(CHUNK_MIN, CHUNK_MAX) as usize
+}
+
+/// Whether `text` can stand in a request line: visible ASCII only.
+fn clean_target(text: &str) -> bool {
+    text.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+/// Whether `text` can stand in a header value: no control characters.
+fn clean_value(text: &str) -> bool {
+    text.bytes().all(|b| b == b' ' || (0x21..=0x7e).contains(&b) || b >= 0x80)
+}
+
+/// Whether `extra` is a run of whole header lines, each ending in CRLF
+/// and free of other control characters.
+fn clean_headers(extra: &str) -> bool {
+    if extra.is_empty() {
+        return true;
+    }
+    match extra.strip_suffix("\r\n") {
+        Some(lines) => lines.split("\r\n").all(|line| {
+            line.split_once(':')
+                .is_some_and(|(name, value)| !name.is_empty() && clean_target(name) && clean_value(value))
+        }),
+        None => false,
+    }
 }
 
 fn encode(text: &str) -> String {
@@ -72,9 +125,19 @@ struct RawResponse {
 impl Client {
     /// `url` is the server address, e.g. `http://localhost:13371`.
     pub fn new(url: &str, username: &str, password: &str) -> Result<Client, ClientError> {
+        if url.starts_with("https://") {
+            return Err(ClientError::Connect(format!(
+                "{url}: this client speaks plain http:// only; put the client behind a local TLS-terminating proxy or use the Python client"
+            )));
+        }
         let rest = url
             .strip_prefix("http://")
             .ok_or_else(|| ClientError::Connect(format!("{url}: only http:// addresses are supported")))?;
+        if !clean_target(rest) || rest.contains(['?', '#', '@']) {
+            return Err(ClientError::Connect(
+                "the server address contains a character that cannot be part of it".to_string(),
+            ));
+        }
         let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, port)) => {
@@ -93,6 +156,8 @@ impl Client {
             password: password.to_string(),
             token: Mutex::new(None),
             timeout: Duration::from_secs(30),
+            deadline: Duration::from_secs(300),
+            max_response: MAX_RESPONSE,
         })
     }
 
@@ -122,6 +187,16 @@ impl Client {
         token: Option<&str>,
         extra: &str,
     ) -> Result<RawResponse, ClientError> {
+        // Nothing that could end the request line or a header line early
+        // goes on the wire.
+        if !clean_target(method) || target.is_empty() || !clean_target(target) {
+            return Err(ClientError::Protocol("the path of the call contains a space or a control character".into()));
+        }
+        if !clean_headers(extra) || !clean_value(content_type) || !token.is_none_or(clean_target) {
+            return Err(ClientError::Protocol("a header of the call contains a control character".into()));
+        }
+        let started = Instant::now();
+        let overdue = || ClientError::Protocol(format!("no complete answer within {} s", self.deadline.as_secs_f32()));
         let connect_error = |e: std::io::Error| ClientError::Connect(format!("{}:{}: {e}", self.host, self.port));
         let address = (self.host.as_str(), self.port)
             .to_socket_addrs()
@@ -148,10 +223,45 @@ impl Client {
         head.push_str(extra);
         head.push_str("\r\n");
         let _ = stream.set_nodelay(true);
-        stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body)).map_err(connect_error)?;
+        // Both ways in pieces, so that a peer that takes or sends a little
+        // at a time cannot hold the exchange beyond its deadline.
+        for piece in head.as_bytes().chunks(1 << 16).chain(body.chunks(1 << 16)) {
+            let left = self.deadline.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(overdue());
+            }
+            let _ = stream.set_write_timeout(Some(left.min(self.timeout)));
+            stream.write_all(piece).map_err(connect_error)?;
+        }
 
         let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).map_err(|e| ClientError::Protocol(format!("the connection broke: {e}")))?;
+        let mut block = vec![0u8; 1 << 16];
+        loop {
+            let left = self.deadline.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(overdue());
+            }
+            let _ = stream.set_read_timeout(Some(left.min(self.timeout)));
+            let room = self.max_response.saturating_add(1).saturating_sub(raw.len()).min(block.len());
+            match (&mut stream).take(room as u64).read(&mut block) {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&block[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e)
+                    if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+                        && started.elapsed() >= self.deadline =>
+                {
+                    return Err(overdue());
+                }
+                Err(e) => return Err(ClientError::Protocol(format!("the connection broke: {e}"))),
+            }
+            if raw.len() > self.max_response {
+                return Err(ClientError::Protocol(format!(
+                    "the answer is larger than {} bytes; it was not read to the end",
+                    self.max_response
+                )));
+            }
+        }
         let split = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -246,7 +356,7 @@ impl Client {
         let deadline = std::time::Instant::now() + timeout;
         let mut seen = self.changes(0, Duration::ZERO, "results")?;
         loop {
-            let found = self.get(&format!("/results_requested/{request}"), &[])?;
+            let found = self.get(&format!("/results_requested/{}", segment(request)), &[])?;
             if !found.is_null() {
                 return Ok(Some(found));
             }
@@ -283,15 +393,15 @@ impl Client {
             .str_at("id")
             .ok_or_else(|| ClientError::Protocol("the server did not name the upload".into()))?
             .to_string();
-        let chunk_bytes = begun.get("chunk_bytes").and_then(Json::as_i64).unwrap_or(8 << 20).max(1) as usize;
-        let place = format!("/api/v1/uploads/{id}");
+        let chunk_bytes = chunk_size(begun.get("chunk_bytes").and_then(Json::as_i64));
+        let place = format!("/api/v1/uploads/{}", segment(&id));
 
         let mut hasher = Sha256::new();
         let mut offset = 0u64;
-        let mut buffer = vec![0u8; chunk_bytes];
+        let mut buffer = vec![0u8; chunk_bytes.min(size.max(1) as usize)];
         let mut failures = 0;
         while offset < size {
-            let wanted = chunk_bytes.min((size - offset) as usize);
+            let wanted = buffer.len().min((size - offset) as usize);
             file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buffer[..wanted])).map_err(local)?;
             let sent = self
                 .authorized("PUT", &format!("{place}?offset={offset}"), "application/octet-stream", &buffer[..wanted])
@@ -310,14 +420,17 @@ impl Client {
                         return Err(error);
                     }
                     std::thread::sleep(Duration::from_millis(200 * failures));
-                    let at = self.get(&place, &[])?.get("offset").and_then(Json::as_i64).unwrap_or(0) as u64;
+                    let at = self.get(&place, &[])?.get("offset").and_then(Json::as_i64).unwrap_or(0).max(0) as u64;
+                    if at > size {
+                        return Err(ClientError::Protocol("the server claims more of the file than there is".into()));
+                    }
                     if at != offset {
                         // Hash again what the server has.
                         hasher = Sha256::new();
                         let mut done = 0u64;
                         file.seek(SeekFrom::Start(0)).map_err(local)?;
                         while done < at {
-                            let n = chunk_bytes.min((at - done) as usize);
+                            let n = buffer.len().min((at - done) as usize);
                             file.read_exact(&mut buffer[..n]).map_err(local)?;
                             hasher.update(&buffer[..n]);
                             done += n as u64;
@@ -336,7 +449,7 @@ impl Client {
         let range = format!("range: bytes={start}-{}\r\n", start + length.max(1) - 1);
         let response = self.authorized_with(
             "GET",
-            &format!("/api/v1/attachments/{attachment}/content"),
+            &format!("/api/v1/attachments/{}/content", segment(attachment)),
             "application/json",
             &[],
             &range,
@@ -354,7 +467,7 @@ impl Client {
     pub fn download_file(&self, attachment: &str, to: &std::path::Path) -> Result<u64, ClientError> {
         use finales_core::crypto::{hex_encode, Sha256};
         let local = |e: std::io::Error| ClientError::Protocol(format!("{}: {e}", to.display()));
-        let about = self.get(&format!("/api/v1/attachments/{attachment}"), &[])?;
+        let about = self.get(&format!("/api/v1/attachments/{}", segment(attachment)), &[])?;
         let size = about.get("size").and_then(Json::as_i64).unwrap_or(0) as u64;
         let mut file = std::fs::File::create(to).map_err(local)?;
         let mut hasher = Sha256::new();
@@ -444,7 +557,7 @@ fn dechunk(mut data: &[u8]) -> Result<Vec<u8>, ClientError> {
         if size == 0 {
             return Ok(out);
         }
-        if data.len() < size + 2 {
+        if data.len() < 2 || data.len() - 2 < size {
             return Err(malformed());
         }
         out.extend_from_slice(&data[..size]);
@@ -484,7 +597,19 @@ mod tests {
         assert_eq!((client.host.as_str(), client.port, client.base_path.as_str()), ("lab.example", 13371, "/finales"));
         let client = Client::new("http://localhost", "u", "p").unwrap();
         assert_eq!((client.port, client.base_path.as_str()), (80, ""));
-        assert!(Client::new("https://secure.example", "u", "p").is_err());
+        let https = Client::new("https://secure.example", "u", "p").err().unwrap().to_string();
+        assert!(https.contains("TLS-terminating proxy") && https.contains("Python client"), "{https}");
+        for odd in [
+            "http://h/a b",
+            "http://h/a\r\nx: y",
+            "http://h\n",
+            "http://u:p@h",
+            "http://h/?q=1",
+            "http://h/#f",
+            "ftp://h",
+        ] {
+            assert!(matches!(Client::new(odd, "u", "p"), Err(ClientError::Connect(_))), "{odd:?}");
+        }
         assert!(Client::new("http://:80", "u", "p").is_err());
         assert!(Client::new("http://h:port", "u", "p").is_err());
     }
@@ -500,6 +625,180 @@ mod tests {
             decode(&failure),
             Err(ClientError::Http { status: 400, detail: "No records for this quantity: x".into() })
         );
+    }
+
+    /// A server for one connection after another: `answer` gets the head
+    /// of each request and the stream to answer on.
+    fn stand_in(
+        answer: impl Fn(&str, &mut TcpStream) + Send + 'static,
+    ) -> (String, std::sync::Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut raw = Vec::new();
+                let mut byte = [0u8; 1];
+                while !raw.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    raw.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&raw).to_string();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .and_then(|n| n.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let _ = std::io::copy(&mut (&mut stream).take(length), &mut std::io::sink());
+                log.lock().unwrap().push(head.clone());
+                answer(&head, &mut stream);
+            }
+        });
+        (url, seen)
+    }
+
+    fn reply(stream: &mut TcpStream, body: &str) {
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+    }
+
+    #[test]
+    fn ids_are_one_path_segment() {
+        assert_eq!(segment("../../x?y=1#z a\r\n"), "..%2F..%2Fx%3Fy%3D1%23z%20a%0D%0A");
+        assert_eq!(segment("0190f7c2-ab_c.d~e"), "0190f7c2-ab_c.d~e");
+        let (url, seen) = stand_in(|head, stream| {
+            if head.starts_with("POST /user_management/authenticate") {
+                reply(stream, r#"{"access_token":"t"}"#)
+            } else if head.contains("/changes") {
+                reply(stream, r#"{"seq":1}"#)
+            } else {
+                reply(stream, r#"{"size":0}"#)
+            }
+        });
+        let client = Client::new(&url, "u", "p").unwrap();
+        let odd = "../../tenants?x=1 HTTP/1.1\r\nx-injected: 1";
+        client.download_range(odd, 0, 1).unwrap();
+        client
+            .download_file(odd, &std::env::temp_dir().join(format!("finales-client-test-{}", std::process::id())))
+            .unwrap();
+        let _ = std::fs::remove_file(std::env::temp_dir().join(format!("finales-client-test-{}", std::process::id())));
+        client.wait_for_result(odd, Duration::ZERO).unwrap();
+        let lines: Vec<String> =
+            seen.lock().unwrap().iter().map(|head| head.lines().next().unwrap().to_string()).collect();
+        let encoded = "..%2F..%2Ftenants%3Fx%3D1%20HTTP%2F1.1%0D%0Ax-injected%3A%201";
+        assert!(lines.contains(&format!("GET /api/v1/attachments/{encoded}/content HTTP/1.1")), "{lines:?}");
+        assert!(lines.contains(&format!("GET /api/v1/attachments/{encoded} HTTP/1.1")), "{lines:?}");
+        assert!(lines.contains(&format!("GET /results_requested/{encoded} HTTP/1.1")), "{lines:?}");
+        assert!(seen.lock().unwrap().iter().all(|head| !head.contains("\r\nx-injected")));
+    }
+
+    #[test]
+    fn nothing_can_end_a_request_line_or_header_early() {
+        // Refused before anything is sent: port 1 would be a Connect error.
+        let client = Client::new("http://127.0.0.1:1", "u", "p").unwrap();
+        *client.token.lock().unwrap() = Some("t".into());
+        for target in ["/a b", "/a\r\nx: y", "/a\nb", "/a\tb", "/a\u{0}b", "/a\u{7f}", "/é", ""] {
+            assert!(matches!(client.get(target, &[]), Err(ClientError::Protocol(_))), "{target:?}");
+            assert!(matches!(client.post(target, &Json::Null), Err(ClientError::Protocol(_))), "{target:?}");
+            assert!(matches!(client.download(target, &[]), Err(ClientError::Protocol(_))), "{target:?}");
+        }
+        for extra in [
+            "range: bytes=0-1",
+            "range: bytes=0-1\r\nx: y\r\n\r\n",
+            "x: a\nb\r\n",
+            "no colon\r\n",
+            "x: a\u{0}\r\n",
+            "a b: c\r\n",
+        ] {
+            let refused = client.authorized_with("GET", "/x", "application/json", &[], extra);
+            assert!(matches!(refused, Err(ClientError::Protocol(_))), "{extra:?}");
+        }
+        assert!(matches!(client.upload("/x", &[], "text/plain\r\nx: y", b"1"), Err(ClientError::Protocol(_))));
+        *client.token.lock().unwrap() = Some("t\r\nx: y".into());
+        assert!(matches!(client.get("/x", &[]), Err(ClientError::Protocol(_))));
+        // What is fine reaches the (absent) server.
+        *client.token.lock().unwrap() = Some("t".into());
+        assert!(clean_headers("range: bytes=0-1\r\n") && clean_headers("a: b\r\nc: d e\r\n") && clean_headers(""));
+        assert!(matches!(client.get("/x", &[("q", "a b\r\n")]), Err(ClientError::Connect(_))));
+    }
+
+    #[test]
+    fn an_answer_is_bounded_in_size_and_time() {
+        // More than is read: the client stops instead of filling memory.
+        let (url, _) = stand_in(|_, stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
+            let block = [b'x'; 4096];
+            for _ in 0..64 {
+                if stream.write_all(&block).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut client = Client::new(&url, "u", "p").unwrap();
+        assert_eq!((client.max_response, client.deadline), (MAX_RESPONSE, Duration::from_secs(300)));
+        client.max_response = 10_000;
+        *client.token.lock().unwrap() = Some("t".into());
+        match client.download("/big", &[]) {
+            Err(ClientError::Protocol(message)) => assert!(message.contains("larger than 10000 bytes"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        client.max_response = 1 << 20;
+        assert_eq!(client.download("/big", &[]).unwrap().len(), 64 * 4096);
+
+        // A byte now and then keeps every read alive, but not the exchange.
+        let (url, _) = stand_in(|_, stream| {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n");
+            for _ in 0..200 {
+                if stream.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut client = Client::new(&url, "u", "p").unwrap();
+        *client.token.lock().unwrap() = Some("t".into());
+        client.timeout = Duration::from_secs(2);
+        client.deadline = Duration::from_millis(300);
+        let started = Instant::now();
+        match client.download("/slow", &[]) {
+            Err(ClientError::Protocol(message)) => assert!(message.contains("no complete answer"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn the_part_size_of_an_upload_is_bounded() {
+        assert_eq!(chunk_size(None), 8 << 20);
+        assert_eq!(chunk_size(Some(1)), 64 << 10);
+        assert_eq!(chunk_size(Some(0)), 64 << 10);
+        assert_eq!(chunk_size(Some(-5)), 64 << 10);
+        assert_eq!(chunk_size(Some(i64::MAX)), 64 << 20);
+        assert_eq!(chunk_size(Some(1 << 20)), 1 << 20);
+        assert!(dechunk(b"ffffffffffffffff\r\nabc\r\n").is_err());
+
+        // The server asks for one-byte parts and gets parts of 64 KiB.
+        let (url, seen) = stand_in(|head, stream| {
+            if head.starts_with("POST /api/v1/uploads ") {
+                reply(stream, r#"{"id":"u/1","chunk_bytes":1}"#)
+            } else {
+                reply(stream, r#"{"id":"a1"}"#)
+            }
+        });
+        let client = Client::new(&url, "u", "p").unwrap();
+        *client.token.lock().unwrap() = Some("t".into());
+        let path = std::env::temp_dir().join(format!("finales-client-upload-{}", std::process::id()));
+        std::fs::write(&path, vec![7u8; 150_000]).unwrap();
+        let done = client.upload_file(&path, "application/octet-stream", ("none", ""));
+        let _ = std::fs::remove_file(&path);
+        done.unwrap();
+        let puts: Vec<String> = seen.lock().unwrap().iter().filter(|head| head.starts_with("PUT ")).cloned().collect();
+        let lengths: Vec<&str> = puts
+            .iter()
+            .filter_map(|head| head.lines().find_map(|line| line.strip_prefix("content-length: ")))
+            .collect();
+        assert_eq!(lengths, ["65536", "65536", "18928"]);
+        assert!(puts.iter().all(|head| head.starts_with("PUT /api/v1/uploads/u%2F1?offset=")), "{puts:?}");
     }
 
     #[test]

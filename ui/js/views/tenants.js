@@ -51,7 +51,7 @@ async function editMembers(tenant) {
   return formDialog({
     title: `Members of ${tenant.name}`, submitLabel: "Save",
     body: field("Members", members, { hint: "Comma-separated user names. Empty: any signed-in user." }),
-    submit: async () => patch(`/api/v1/tenants/${tenant.uuid}`, { members: members.value.split(",").map((m) => m.trim()).filter(Boolean) }),
+    submit: async () => patch(`/api/v1/tenants/${encodeURIComponent(tenant.uuid)}`, { members: members.value.split(",").map((m) => m.trim()).filter(Boolean) }),
   });
 }
 
@@ -92,7 +92,7 @@ async function editAnswering(tenant) {
       const pick = (control) => Object.fromEntries(rows.map((r) => [r.key, r[control].value.trim()]).filter(([, value]) => value));
       const instructions = pick("instructions");
       if ((tenant.instructions || {})["*"]) instructions["*"] = tenant.instructions["*"];
-      return patch(`/api/v1/tenants/${tenant.uuid}`, { kind: human.checked ? "human" : "external", prioritisation: prioritisation.value, instructions, forms: pick("form"), workflows: pick("workflow") });
+      return patch(`/api/v1/tenants/${encodeURIComponent(tenant.uuid)}`, { kind: human.checked ? "human" : "external", prioritisation: prioritisation.value, instructions, forms: pick("form"), workflows: pick("workflow") });
     },
   });
 }
@@ -113,7 +113,7 @@ function answers(t) {
 export async function tenantSheet(ctx, uuid) {
   const host = h("div");
   const load = async () => {
-    const [sheet, spec] = await Promise.all([get(`/api/v1/tenants/${uuid}/sheet`), get(`/api/v1/tenants/${uuid}/forms`)]);
+    const [sheet, spec] = await Promise.all([get(`/api/v1/tenants/${encodeURIComponent(uuid)}/sheet`), get(`/api/v1/tenants/${encodeURIComponent(uuid)}/forms`)]);
     ctx.title(`${sheet.tenant.name}`);
     const open = sheet.rows.filter((row) => row.state !== "done");
     const done = sheet.rows.filter((row) => row.state === "done");
@@ -193,7 +193,7 @@ export async function tenantList(ctx) {
         ...(admin ? [{ label: "", cell: (t) => (t.kind === "engine" ? null : h("div.actions",
           h("button.quiet", { type: "button", onclick: async () => { if (await editMembers(t)) toast("Members saved."); } }, "Members"),
           h("button.quiet", { type: "button", onclick: async () => { if (await editAnswering(t)) toast("Saved."); } }, "Answering"),
-          h("button.quiet", { type: "button", onclick: (e) => act(e.target, () => patch(`/api/v1/tenants/${t.uuid}`, { is_active: !t.is_active })) }, t.is_active ? "Deactivate" : "Activate"))) }] : []),
+          h("button.quiet", { type: "button", onclick: (e) => act(e.target, () => patch(`/api/v1/tenants/${encodeURIComponent(t.uuid)}`, { is_active: !t.is_active })) }, t.is_active ? "Deactivate" : "Activate"))) }] : []),
       ], rows, { emptyText: "No tenants registered." }));
   };
   await load();

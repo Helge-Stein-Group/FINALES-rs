@@ -95,7 +95,7 @@ const MARKS = {
 
 /** A coloured shape with a word: the state of a request, instance or task. */
 export function mark(state, label) {
-  const [shape, word] = MARKS[state] || ["idle", state];
+  const [shape, word] = Object.hasOwn(MARKS, state) ? MARKS[state] : ["idle", state];
   return h("span", { class: `mark ${shape}` }, label || word);
 }
 
@@ -135,6 +135,24 @@ export function formDialog({ title, body, submitLabel = "Save", submit, large = 
 
 export function confirmDialog(title, text, submitLabel, danger = true) {
   return formDialog({ title, body: h("p", text), submitLabel, danger, submit: async () => true });
+}
+
+/** A question with several answers: [{label, value, class}]. Resolves to
+    the value chosen, or null when cancelled. */
+export function choiceDialog(title, text, choices) {
+  return new Promise((resolve) => {
+    let chosen = null;
+    const dialog = h("dialog", h("form", { method: "dialog" },
+      h("h2", title), h("p", text),
+      h("div.actions", h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"),
+        choices.map((choice) => h("button", { type: "button", class: choice.class || null, onclick: () => { chosen = choice.value; dialog.close(); } }, choice.label)))));
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(chosen);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
 }
 
 export function field(label, control, { hint, required, error } = {}) {

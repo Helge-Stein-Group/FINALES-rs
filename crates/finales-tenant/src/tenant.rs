@@ -226,7 +226,7 @@ impl Tenant {
     }
 
     pub fn change_status(&self, request: &str, status: &str, message: &str) -> Result<(), ClientError> {
-        let path = format!("/requests/{request}/update_status/");
+        let path = format!("/requests/{}/update_status/", crate::client::segment(request));
         let query = [("request_id", request), ("new_status", status), ("status_change_message", message)];
         self.client.post_query(&path, &query).map(|_| ())
     }
@@ -242,7 +242,7 @@ impl Tenant {
 
     /// The first result posted for a request, or `None` while there is none.
     pub fn result_of(&self, request: &str) -> Result<Option<Json>, ClientError> {
-        let value = self.client.get(&format!("/results_requested/{request}"), &[])?;
+        let value = self.client.get(&format!("/results_requested/{}", crate::client::segment(request)), &[])?;
         Ok(Some(value).filter(|v| !v.is_null()))
     }
 
@@ -280,7 +280,10 @@ impl Tenant {
                 "expected_at" => expected,
                 "note" => quote.note,
             };
-            match self.client.post(&format!("/api/v1/requests/{}/offers", matched.uuid), &offer) {
+            match self
+                .client
+                .post(&format!("/api/v1/requests/{}/offers", crate::client::segment(&matched.uuid)), &offer)
+            {
                 Ok(_) => (self.log)(&format!("made an offer for request {}", matched.uuid)),
                 // Awarded or withdrawn in the meantime, or the currency does not fit.
                 Err(ClientError::Http { status: 400 | 422, detail }) => {

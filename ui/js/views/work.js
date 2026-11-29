@@ -23,7 +23,7 @@ export function workState(w) {
 export async function workDetail(ctx, host, id, { onDirty = () => {}, onDone = () => {}, keep = () => false } = {}) {
   let item;
   try {
-    item = await get(`/api/v1/work/${id}`);
+    item = await get(`/api/v1/work/${encodeURIComponent(id)}`);
   } catch (error) {
     if (error.status === 409 || error.status === 403 || error.status === 404) {
       mount(host, h("p.empty", h("strong", "Request no longer available"), "It was answered, claimed or retracted. ", h("a", { href: `#/requests/${id}` }, "Open request")));
@@ -88,8 +88,8 @@ export async function workDetail(ctx, host, id, { onDirty = () => {}, onDone = (
     }
     const submit = h("button.primary", { type: "submit", disabled: others }, "Post result");
     const take = item.state === "open"
-      ? h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await post(`/api/v1/work/${id}/take`, { tenant_uuid: item.tenant.uuid }); toast("Claimed."); again(); }) }, "Claim")
-      : mine ? h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await post(`/api/v1/work/${id}/release`); toast("Released."); again(); }) }, "Release") : null;
+      ? h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await post(`/api/v1/work/${encodeURIComponent(id)}/take`, { tenant_uuid: item.tenant.uuid }); toast("Claimed."); again(); }) }, "Claim")
+      : mine ? h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await post(`/api/v1/work/${encodeURIComponent(id)}/release`); toast("Released."); again(); }) }, "Release") : null;
     const form = h("form.stack", { novalidate: true },
       h("h3", "Result"),
       !viaForm && item.methods.length > 1 ? h("label.field", h("span.label", "Method"), method) : null,
@@ -107,7 +107,7 @@ export async function workDetail(ctx, host, id, { onDirty = () => {}, onDone = (
       }
       await act(submit, async () => {
         try {
-          if (viaForm) await post(`/api/v1/work/${id}/answer`, { tenant_uuid: item.tenant.uuid, method: method.value, variables: data });
+          if (viaForm) await post(`/api/v1/work/${encodeURIComponent(id)}/answer`, { tenant_uuid: item.tenant.uuid, method: method.value, variables: data });
           else {
             await post("/results/", {
               data, quantity: r.quantity, method: [method.value],

@@ -25,7 +25,7 @@ function size(bytes) {
 export function attachmentView(a, { onRemoved, user } = {}) {
   const slot = h("div.att-body");
   const load = async () => {
-    const blob = await getBlob(`/api/v1/attachments/${a.id}/content`);
+    const blob = await getBlob(`/api/v1/attachments/${encodeURIComponent(a.id)}/content`);
     const url = URL.createObjectURL(blob);
     urls.add(url);
     return [blob, url];
@@ -39,7 +39,7 @@ export function attachmentView(a, { onRemoved, user } = {}) {
     mount(slot, play);
   }
   const remove = onRemoved && user && (a.created_by === user.username || user.is_admin)
-    ? h("button.quiet", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await del(`/api/v1/attachments/${a.id}`); onRemoved(); }) }, "Remove")
+    ? h("button.quiet", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await del(`/api/v1/attachments/${encodeURIComponent(a.id)}`); onRemoved(); }) }, "Remove")
     : null;
   return h("figure.att", slot, h("figcaption", h("span.att-name", a.caption || a.filename), h("span.muted.small", `${size(a.size)}, ${a.created_by}, ${when(a.created_at)}`), h("span.att-actions", save, remove)));
 }
@@ -129,7 +129,7 @@ export function composer(target, { onSent = () => {}, large = false } = {}) {
       text.value = "";
       picked.length = 0;
       drawPicked();
-      toast(outcome === "sent" ? "Saved." : "The server cannot be reached. Saved on this device to send later.");
+      toast(outcome === "sent" ? "Saved." : outcome === "kept" ? "The server cannot be reached. Saved on this device to send later." : "Saved on this device to send later.");
       onSent(outcome);
     });
   });
@@ -142,7 +142,7 @@ export function journal(kind, id, { user, title = "Notes and files", readOnly = 
   const load = async () => {
     const data = await get("/api/v1/journal", { target_kind: kind, target_id: id });
     const removeNote = (note) => (user && (note.created_by === user.username || user.is_admin)
-      ? h("button.quiet", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await del(`/api/v1/notes/${note.id}`); load(); }) }, "Remove") : null);
+      ? h("button.quiet", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await del(`/api/v1/notes/${encodeURIComponent(note.id)}`); load(); }) }, "Remove") : null);
     mount(list,
       data.notes.map((note) => h("article.note",
         note.text ? h("p.note-text", note.text) : null,

@@ -9,7 +9,7 @@ let cache = null; // [{id, title, markdown}]
 async function pages() {
   if (!cache) {
     const index = await get("/api/v1/guide");
-    cache = await Promise.all(index.map((page) => get(`/api/v1/guide/${page.id}`)));
+    cache = await Promise.all(index.map((page) => get(`/api/v1/guide/${encodeURIComponent(page.id)}`)));
   }
   return cache;
 }

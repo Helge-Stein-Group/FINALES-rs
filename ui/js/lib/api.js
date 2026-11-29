@@ -17,7 +17,11 @@ const read = (key) => {
   return null;
 };
 let token = read(TOKEN_KEY);
+let who = null;
 let unauthorized = () => {};
+
+/** A copy without a prototype: only what was put in is read from it. */
+const bare = (object) => Object.assign(Object.create(null), object);
 
 /** The signed-in user as last seen, for starting without the network. */
 export function rememberedUser() {
@@ -30,6 +34,7 @@ export function rememberedUser() {
 
 /** Keeps who is signed in next to the token. */
 export function rememberUser(user) {
+  who = user && typeof user.username === "string" ? user.username : null;
   for (const store of stores()) {
     try {
       if (store.getItem(TOKEN_KEY)) store.setItem(USER_KEY, JSON.stringify(user));
@@ -68,12 +73,18 @@ export function signedIn() {
   return Boolean(token);
 }
 
+/** The name of whoever is signed in on this page, or null. */
+export function currentUser() {
+  return token ? who : null;
+}
+
 export function onUnauthorized(callback) {
   unauthorized = callback;
 }
 
-export async function api(method, path, body, options = {}) {
-  const headers = { accept: "application/json" };
+export async function api(method, path, body, given = {}) {
+  const options = bare(given);
+  const headers = bare({ accept: "application/json" });
   if (token) headers.authorization = `Bearer ${token}`;
   let payload;
   if (options.form) {
@@ -86,7 +97,7 @@ export async function api(method, path, body, options = {}) {
   const query = options.query ? "?" + new URLSearchParams(Object.entries(options.query).filter(([, v]) => v !== undefined && v !== null && v !== "")) : "";
   let response;
   try {
-    response = await fetch(path + query, { method, headers, body: payload, signal: options.signal });
+    response = await fetch(path + query, bare({ method, headers, body: payload, signal: options.signal }));
   } catch (error) {
     if (error.name === "AbortError") throw error;
     throw new ApiError(0, "The server cannot be reached.");
@@ -99,7 +110,7 @@ export async function api(method, path, body, options = {}) {
     parsed = text;
   }
   if (response.status === 401 && !options.quiet401) {
-    signOut();
+    forget();
     unauthorized();
   }
   if (!response.ok) throw new ApiError(response.status, parsed);
@@ -117,7 +128,7 @@ export async function getBlob(path, query) {
   const search = query ? "?" + new URLSearchParams(query) : "";
   let response;
   try {
-    response = await fetch(path + search, { headers: { authorization: `Bearer ${token}` } });
+    response = await fetch(path + search, bare({ headers: bare({ authorization: `Bearer ${token}` }) }));
   } catch {
     throw new ApiError(0, "The server cannot be reached.");
   }
@@ -143,16 +154,16 @@ async function uploadInParts(file, target, { filename, caption, onProgress }) {
     filename: filename || file.name || "file", content_type: file.type || "application/octet-stream", size: file.size,
     target_kind: target.kind || "none", target_id: target.id || "", caption: caption || null,
   });
-  const place = `/api/v1/uploads/${begun.id}`;
+  const place = `/api/v1/uploads/${encodeURIComponent(begun.id)}`;
   const part = begun.chunk_bytes || 8 * 1024 * 1024;
   let offset = 0;
   let failures = 0;
   while (offset < file.size) {
     let response = null;
     try {
-      response = await fetch(`${place}?offset=${offset}`, {
-        method: "PUT", headers: { authorization: `Bearer ${token}`, "content-type": "application/octet-stream" }, body: file.slice(offset, offset + part),
-      });
+      response = await fetch(`${place}?offset=${offset}`, bare({
+        method: "PUT", headers: bare({ authorization: `Bearer ${token}`, "content-type": "application/octet-stream" }), body: file.slice(offset, offset + part),
+      }));
     } catch {
       // The connection broke; ask below how far the server got.
     }
@@ -181,11 +192,11 @@ export async function uploadFile(file, target, { filename, caption, onProgress }
   if (caption) query.set("caption", caption);
   let response;
   try {
-    response = await fetch(`/api/v1/attachments?${query}`, {
+    response = await fetch(`/api/v1/attachments?${query}`, bare({
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": file.type || "application/octet-stream" },
+      headers: bare({ authorization: `Bearer ${token}`, "content-type": file.type || "application/octet-stream" }),
       body: file,
-    });
+    }));
   } catch {
     throw new ApiError(0, "The server cannot be reached.");
   }
@@ -207,8 +218,28 @@ export async function signIn(username, password, stay = false) {
   }
 }
 
-export function signOut() {
+/** Signs out: the server ends the session, this device forgets it. */
+export async function signOut() {
+  const held = token;
+  forget();
+  if (!held) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    // Best effort: an older server does not know the route, and without
+    // the network the device has forgotten the session all the same.
+    await fetch("/api/v1/me/logout", bare({ method: "POST", headers: bare({ authorization: `Bearer ${held}`, accept: "application/json" }), signal: controller.signal, keepalive: true }));
+  } catch {
+    // See above.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Forgets the session on this device. */
+export function forget() {
   token = null;
+  who = null;
   for (const store of stores()) {
     try {
       store.removeItem(TOKEN_KEY);
@@ -242,7 +273,7 @@ export function watchChanges(listener, onReachable = () => {}) {
         if (controller.signal.aborted) return;
         if (error.status === 401) {
           // The token has run out while the page was open or away.
-          signOut();
+          forget();
           unauthorized();
           return;
         }

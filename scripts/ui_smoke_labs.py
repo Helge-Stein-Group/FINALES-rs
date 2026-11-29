@@ -258,7 +258,7 @@ with tempfile.TemporaryDirectory() as scratch, sync_playwright() as p:
     admin.locator("tr", has_text="Analytics lab").locator("text=Answering").click()
     admin.wait_for_selector("dialog[open]")
     dialog = admin.locator("dialog[open]")
-    chosen = dialog.locator("select").first.input_value()
+    chosen = dialog.locator("fieldset select").first.input_value()
     step("a tenant's own process is set per capability", chosen == "edx-measurement", chosen)
     shot(admin, "how-it-answers")
     dialog.locator("button[type=submit]").click()

@@ -10,7 +10,7 @@ export function resolve(schema, root) {
     if (current.$ref) {
       const path = current.$ref.replace(/^#\//, "").split("/").map((part) => part.replace(/~1/g, "/").replace(/~0/g, "~"));
       let target = root;
-      for (const part of path) target = target ? target[part] : undefined;
+      for (const part of path) target = target !== null && typeof target === "object" && Object.hasOwn(target, part) ? target[part] : undefined;
       const { $ref, ...rest } = current;
       current = { ...(target || {}), ...rest };
     } else if (Array.isArray(current.allOf) && current.allOf.length === 1) {

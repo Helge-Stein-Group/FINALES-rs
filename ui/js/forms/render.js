@@ -9,20 +9,32 @@ import { toLocalInput, fromLocalInput } from "../lib/terms.js";
 
 const DISPLAY = ["text", "html", "image", "spacer", "separator", "button", "iframe", "table", "expression"];
 
+/** Names that reach the machinery of every object instead of a value. */
+const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Whether a dotted path can be used as the place of a value. */
+function usable(path) {
+  return typeof path === "string" && path !== "" && path.split(".").every((part) => part !== "" && !RESERVED.has(part));
+}
+
+const own = (value, part) => value !== null && typeof value === "object" && Object.hasOwn(value, part);
+
 function getPath(object, path) {
-  return path.split(".").reduce((value, part) => (value === null || value === undefined ? undefined : value[part]), object);
+  if (!usable(path)) return undefined;
+  return path.split(".").reduce((value, part) => (own(value, part) ? value[part] : undefined), object);
 }
 
 function setPath(object, path, value) {
+  if (!usable(path)) return;
   const parts = path.split(".");
   let at = object;
   parts.slice(0, -1).forEach((part, i) => {
-    if (at[part] === null || typeof at[part] !== "object") at[part] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+    if (!own(at, part) || at[part] === null || typeof at[part] !== "object") at[part] = /^\d+$/.test(parts[i + 1]) ? [] : Object.create(null);
     at = at[part];
   });
   const last = parts[parts.length - 1];
   if (value === undefined || value === "" || value === null) {
-    if (Array.isArray(at)) at[last] = {};
+    if (Array.isArray(at)) at[last] = Object.create(null);
     else delete at[last];
   } else at[last] = value;
 }
@@ -57,7 +69,7 @@ function richText(source, data, keep) {
  *   preview    leave {{placeholders}} without a value visible (form builder)
  */
 export function renderForm(form, { data = {}, evaluate = null, readOnly = false, preview = false, uploadTarget = { kind: "form", id: "" }, onChange = () => {} } = {}) {
-  const values = {};
+  const values = Object.create(null);
   const wrappers = new Map(); // full path → field wrapper
   const hideable = []; // [name, node]
   const node = h("div.form");
@@ -281,7 +293,10 @@ export function renderForm(form, { data = {}, evaluate = null, readOnly = false,
   function build(components, prefix) {
     return (components || []).map((component) => {
       let out;
-      if (component.type === "group") {
+      const place = component.type === "group" ? component.path : component.type === "dynamiclist" ? component.path : DISPLAY.includes(component.type) ? undefined : component.key;
+      if (place !== undefined && place !== null && place !== "" && !usable(String(place))) {
+        out = h("p.muted.small", `Unsupported field name: ${place}.`);
+      } else if (component.type === "group") {
         const inner = component.path ? `${prefix}${component.path}.` : prefix;
         out = h("fieldset.form-group", component.label && h("legend", component.label), component.description && h("div.hint", component.description), h("div.stack-s", build(component.components, inner)));
       } else if (component.type === "dynamiclist") {
@@ -312,17 +327,17 @@ export function renderForm(form, { data = {}, evaluate = null, readOnly = false,
             // Carry the entered rows over as the new initial data.
             const kept = list().filter((__, i) => i !== index);
             setPath(data, path, structuredClone(kept));
-            setPath(values, path, kept.map(() => ({})));
+            setPath(values, path, kept.map(() => Object.create(null)));
             draw();
             changed();
           } }, icon("x")))));
     };
-    for (let i = 0; i < count; i += 1) list().push({});
+    for (let i = 0; i < count; i += 1) list().push(Object.create(null));
     draw();
     if (!readOnly && component.allowAddRemove !== false) {
       host.append(h("button.quiet", { type: "button", onclick: () => {
         setPath(data, path, structuredClone(list()));
-        list().push({});
+        list().push(Object.create(null));
         draw();
         changed();
       } }, icon("plus"), "Add row"));

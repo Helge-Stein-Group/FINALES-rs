@@ -41,15 +41,15 @@ const HISTORY = {
 };
 
 export async function instanceView(ctx, key) {
-  let data = await get(`/api/v1/instances/${key}`);
+  let data = await get(`/api/v1/instances/${encodeURIComponent(key)}`);
   if (!data) throw new Error("Process instance not found.");
-  const definition = await get(`/api/v1/definitions/${data.definition_key}`);
+  const definition = await get(`/api/v1/definitions/${encodeURIComponent(data.definition_key)}`);
   const model = fromXml(definition.xml);
   const names = new Map(model.elements.map((e) => [e.id, e.name || e.id]));
   const label = data.business_key || `Instance of ${when(data.started_at)}`;
   ctx.title(`${label}, ${data.process_name || data.process_id}`);
   let focus = null;
-  let replays = await get(`/api/v1/instances/${key}/replays`).catch(() => ({ replays: [], replay_of: null }));
+  let replays = await get(`/api/v1/instances/${encodeURIComponent(key)}/replays`).catch(() => ({ replays: [], replay_of: null }));
   // Looking back: the position in the history the diagram shows, or null
   // for the present.
   let step = null;
@@ -60,8 +60,8 @@ export async function instanceView(ctx, key) {
   /** The state of the diagram after the first `count` history entries. */
   function stateAt(count) {
     const timeline = [...data.audit].reverse().slice(0, count);
-    const elements = {};
-    const flows = {};
+    const elements = Object.create(null);
+    const flows = Object.create(null);
     for (const entry of timeline) {
       if (!entry.element) continue;
       if (entry.kind === "flow") flows[entry.element] = (flows[entry.element] || 0) + 1;
@@ -76,12 +76,12 @@ export async function instanceView(ctx, key) {
   function tools() {
     return [
       replays.replay_of ? null : h("button", { type: "button", title: "Re-run from the record without contacting tenants or people", onclick: (e) => act(e.currentTarget, async () => {
-        const outcome = await post(`/api/v1/instances/${key}/replay`);
+        const outcome = await post(`/api/v1/instances/${encodeURIComponent(key)}/replay`);
         toast(outcome.same_path ? "Replay took the same path." : "Replay took a different path.", !outcome.same_path);
         ctx.go(`#/instances/${outcome.replay}`);
       }) }, "Replay"),
       h("button", { type: "button", title: "Process, forms, data and history in one file", onclick: (e) => act(e.currentTarget, async () => {
-        download(`${key}.record.json`, await getBlob(`/api/v1/instances/${key}/record`), "application/json");
+        download(`${key}.record.json`, await getBlob(`/api/v1/instances/${encodeURIComponent(key)}/record`), "application/json");
       }) }, "Download record"),
       h("button", { type: "button", onclick: (e) => act(e.currentTarget, () => exportForNomad({ instance: key })) }, "Export for NOMAD"),
     ].filter(Boolean);
@@ -120,7 +120,7 @@ export async function instanceView(ctx, key) {
         const changes = {};
         for (const [name, value] of Object.entries(next)) if (JSON.stringify(value) !== JSON.stringify(data.variables[name])) changes[name] = value;
         for (const name of Object.keys(data.variables)) if (!(name in next)) changes[name] = null;
-        await patch(`/api/v1/instances/${key}/variables`, { variables: changes });
+        await patch(`/api/v1/instances/${encodeURIComponent(key)}/variables`, { variables: changes });
       },
     });
     if (done) toast("Variables saved.");
@@ -144,7 +144,7 @@ export async function instanceView(ctx, key) {
         return h("li", h("div.grow", mark("message", "Message "), h("code", token.ref), " at ", where));
       case "incident":
         return h("li", h("div.grow", mark("incident", "Incident"), " at ", where, iteration, h("div.small", token.message)),
-          h("button", { type: "button", onclick: (e) => act(e.target, async () => { await post(`/api/v1/incidents/${token.ref}/retry`); toast("Retrying."); }) }, "Retry"));
+          h("button", { type: "button", onclick: (e) => act(e.target, async () => { await post(`/api/v1/incidents/${encodeURIComponent(token.ref)}/retry`); toast("Retrying."); }) }, "Retry"));
       case "multi_instance":
         return h("li", h("div.grow", mark("multi_instance", "Repeating"), " at ", where, h("span.muted", `, ${token.ref.done} of ${token.ref.total} done`)));
       default:
@@ -176,7 +176,7 @@ export async function instanceView(ctx, key) {
         h("span.muted", `, ${data.process_name || data.process_id}, version ${data.version}`)),
       [...tools(), active ? h("button.danger", { type: "button", onclick: async () => {
         if (await confirmDialog("Cancel this instance?", "Open tasks are withdrawn and pending requests are retracted. This cannot be undone.", "Cancel instance")) {
-          await post(`/api/v1/instances/${key}/cancel`).catch((error) => toast(error.message, true));
+          await post(`/api/v1/instances/${encodeURIComponent(key)}/cancel`).catch((error) => toast(error.message, true));
         }
       } }, "Cancel instance") : null].filter(Boolean),
       [h("a", { href: "#/processes" }, "Processes"), " / ", h("a", { href: `#/processes/${encodeURIComponent(data.process_id)}` }, data.process_name || data.process_id)]));
@@ -215,8 +215,8 @@ export async function instanceView(ctx, key) {
   ctx.onChanges(async (topics) => {
     if (topics && !topics.some((t) => ["instances", "audit", "tasks", "requests", "incidents"].includes(t))) return;
     try {
-      data = await get(`/api/v1/instances/${key}`);
-      replays = await get(`/api/v1/instances/${key}/replays`);
+      data = await get(`/api/v1/instances/${encodeURIComponent(key)}`);
+      replays = await get(`/api/v1/instances/${encodeURIComponent(key)}/replays`);
       draw();
     } catch {
       // Keep what is shown.

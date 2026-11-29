@@ -14,16 +14,18 @@ import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "clients" / "python"), str(ROOT / "examples" / "tenants"), str(pathlib.Path(__file__).parent / "stand_ins")]
+sys.path[:0] = [str(ROOT / "clients" / "python"), str(ROOT / "examples" / "tenants"), str(pathlib.Path(__file__).parent / "stand_ins"), str(pathlib.Path(__file__).parent)]
 
 import elabftw_booking  # noqa: E402
 import perqueue  # noqa: E402  (the stand-in)
 import perqueue_bridge  # noqa: E402
 from elabftw_server import ELabStandIn  # noqa: E402
 from finales_client import Client, FinalesError, Quote, Tenant, lead_time  # noqa: E402
+from test_client import ClientRules  # noqa: E402, F401  (run with the rest)
 
 PASSWORD = "bridge-test-password"
 server = None
@@ -179,6 +181,49 @@ class PerQueueBridge(unittest.TestCase):
         self.assertEqual(restarted.collect(), 1)
         self.assertEqual(asker.result_of(three)["composition"], "IrO2")
 
+    def test_only_declared_parameters_reach_the_task(self):
+        admin = Client(URL, "admin", PASSWORD)
+        admin.post("/api/v1/capabilities", perqueue_bridge.capability("formation_energy", "perqueue_declared"))
+        logged = []
+        tenant = Tenant("PerQueue declared", account("perqueue-declared"), log=logged.append)
+        task = ROOT / "examples" / "tenants" / "perqueue_tasks" / "relax.py"
+        bridge = perqueue_bridge.Bridge(tenant, perqueue.PersistentQueue, task, "1:local:10m", "formation_energy", "perqueue_declared")
+        tenant.register_with(admin)
+        asker = Tenant("Research group", Client(URL, "ada", PASSWORD), log=quiet)
+        asker.find_registration()
+        request = asker.post_request("formation_energy", ["perqueue_declared"], {"composition": "Pt3Ni", "steps": 50, "calculator": "/tmp/other.py", "finales_request": "someone-else", "kwargs": {"x": 1}})
+        self.assertEqual(bridge.submit_new(), 1)
+        self.assertEqual(perqueue._entries[-1].task.args, {"composition": "Pt3Ni", "steps": 50, "finales_request": request})
+        dropped = [line for line in logged if "left out" in line]
+        self.assertEqual(len(dropped), 1, logged)
+        self.assertIn("calculator, finales_request, kwargs", dropped[0])
+        perqueue.run_queued()
+        self.assertEqual(bridge.collect(), 1)
+        self.assertEqual(asker.result_of(request)["composition"], "Pt3Ni")
+
+        # Without the capability nothing is reserved or submitted.
+        lost = perqueue_bridge.Bridge(Tenant("PerQueue lost", Client(URL, "perqueue-declared", PASSWORD), tenant_uuid=tenant.tenant_uuid, log=quiet),
+                                      perqueue.PersistentQueue, task, "1:local:10m", "formation_energy", "no_such_method")
+        with self.assertRaises(FinalesError):
+            lost.submit_new()
+
+    def test_the_password_comes_from_the_environment(self):
+        saved = {key: os.environ.pop(key, None) for key in ("FINALES_PASSWORD", "FINALES_ADMIN_PASSWORD")}
+        self.addCleanup(lambda: [os.environ.__setitem__(key, value) for key, value in saved.items() if value is not None])
+        common = ["--url", URL, "--username", "perqueue-env", "--name", "PerQueue env", "--method", "perqueue_env", "--rounds", "1"]
+        with self.assertRaises(SystemExit), open(os.devnull, "w") as null, unittest.mock.patch("sys.stderr", null):
+            perqueue_bridge.main(common)
+        os.environ["FINALES_PASSWORD"] = PASSWORD
+        with self.assertRaises(SystemExit), open(os.devnull, "w") as null, unittest.mock.patch("sys.stderr", null):
+            perqueue_bridge.main(common + ["--register", "admin"])
+        os.environ["FINALES_ADMIN_PASSWORD"] = PASSWORD
+        account("perqueue-env")
+        with open(os.devnull, "w") as null, unittest.mock.patch("sys.stdout", null):
+            perqueue_bridge.main(common + ["--register", "admin"])
+        self.assertTrue(any(t["name"] == "PerQueue env" for t in Client(URL, "admin", PASSWORD).get("/tenants/")))
+        os.environ.pop("FINALES_PASSWORD")
+        os.environ.pop("FINALES_ADMIN_PASSWORD")
+
     def test_a_task_that_does_not_succeed_gives_the_request_back(self):
         admin = Client(URL, "admin", PASSWORD)
         known = admin.get("/api/v1/capabilities")
@@ -236,7 +281,7 @@ class ELabFTWBooking(unittest.TestCase):
         self.addCleanup(elab.close)
         admin = Client(URL, "admin", PASSWORD)
         admin.post("/api/v1/capabilities", elabftw_booking.capability("elabftw"))
-        tenant = elabftw_booking.booking_tenant(account("elabftw-booking"), elabftw_booking.ELab(elab.url, elab.api_key), method="elabftw", hours=(0, 24), weekends=True)
+        tenant = elabftw_booking.booking_tenant(account("elabftw-booking"), elabftw_booking.ELab(elab.url, elab.api_key, insecure_http=True), method="elabftw", hours=(0, 24), weekends=True)
         tenant.log = quiet
         tenant.register_with(admin)
         asker = Tenant("Research group", Client(URL, "ada", PASSWORD), log=quiet)
@@ -264,10 +309,77 @@ class ELabFTWBooking(unittest.TestCase):
         self.assertIn("not bookable", info["status_log"][-1]["message"])
         self.assertEqual(len(elab.events), 2)
 
+        # By its number too, and without a word about what it is.
+        for number in ("8", "#8"):
+            fourth = asker.post_request("booking", ["elabftw"], {"resource": number, "duration_minutes": 30})
+            self.assertIsNone(tenant.run_once())
+            message = asker.client.get(f"/api/v1/requests/{fourth}")["status_log"][-1]["message"]
+            self.assertIn("not bookable", message)
+            self.assertNotIn("Glovebox", message)
+        self.assertEqual(len(elab.events), 2)
+        # A number that names nothing reads the same.
+        with self.assertRaises(RuntimeError) as unknown:
+            tenant_elab = elabftw_booking.ELab(elab.url, elab.api_key, insecure_http=True)
+            tenant_elab.resource("4711")
+        self.assertIn("#4711 is not bookable", str(unknown.exception))
+        self.assertEqual(tenant_elab.resource("#7"), (7, "SDC 1"))
+        fifth = asker.post_request("booking", ["elabftw"], {"resource": "7", "duration_minutes": 15})
+        self.assertEqual(tenant.run_once(), fifth)
+        self.assertEqual(asker.result_of(fifth)["resource"], "SDC 1")
+
         # A wrong API key is reported as what it is.
         with self.assertRaises(RuntimeError) as refused:
-            elabftw_booking.ELab(elab.url, "wrong").resource("SDC 1")
+            elabftw_booking.ELab(elab.url, "wrong", insecure_http=True).resource("SDC 1")
         self.assertIn("401", str(refused.exception))
+
+    def test_the_bridge_checks_the_duration_itself(self):
+        self.assertEqual(elabftw_booking.minutes_of(15), 15)
+        self.assertEqual(elabftw_booking.minutes_of(1440), 1440)
+        self.assertEqual(elabftw_booking.minutes_of(60.0), 60)
+        for wrong in (14, 1441, 10**9, -30, 0, 30.5, "60", None, True, float("nan"), float("inf")):
+            with self.assertRaises(RuntimeError, msg=repr(wrong)):
+                elabftw_booking.minutes_of(wrong)
+
+    def test_the_api_key_needs_https_and_comes_from_the_environment(self):
+        with self.assertRaises(RuntimeError) as plain:
+            elabftw_booking.ELab("http://eln.example.org", "3-key")
+        self.assertIn("https://", str(plain.exception))
+        for url in ("ftp://eln.example.org", "eln.example.org", ""):
+            with self.assertRaises(RuntimeError, msg=url):
+                elabftw_booking.ELab(url, "3-key", insecure_http=True)
+        self.assertEqual(elabftw_booking.ELab("https://eln.example.org/", "3-key").base, "https://eln.example.org/api/v2")
+        self.assertEqual(elabftw_booking.ELab("http://127.0.0.1:1", "3-key", insecure_http=True).host, "127.0.0.1:1")
+
+        # The key does not follow a redirect.
+        elab = ELabStandIn()
+        self.addCleanup(elab.close)
+        elab.redirect_to = "http://127.0.0.1:1/elsewhere"
+        with self.assertRaises(RuntimeError) as redirected:
+            elabftw_booking.ELab(elab.url, elab.api_key, insecure_http=True).resource("SDC 1")
+        self.assertIn("redirect", str(redirected.exception))
+        elab.redirect_to = None
+
+        saved = {key: os.environ.pop(key, None) for key in ("FINALES_PASSWORD", "ELABFTW_API_KEY", "FINALES_ADMIN_PASSWORD")}
+        self.addCleanup(lambda: [os.environ.__setitem__(key, value) for key, value in saved.items() if value is not None])
+        common = ["--url", URL, "--username", "elabftw-env", "--name", "eLabFTW env", "--method", "elabftw_env", "--rounds", "1"]
+
+        def refused(arguments):
+            with self.assertRaises(SystemExit), open(os.devnull, "w") as null, unittest.mock.patch("sys.stderr", null):
+                elabftw_booking.main(arguments)
+
+        refused(common + ["--elabftw", elab.url, "--insecure-http"])  # no password
+        os.environ["FINALES_PASSWORD"] = PASSWORD
+        refused(common + ["--elabftw", elab.url, "--insecure-http"])  # no API key
+        os.environ["ELABFTW_API_KEY"] = elab.api_key
+        refused(common + ["--elabftw", elab.url])  # http:// without --insecure-http
+        refused(common + ["--elabftw", elab.url, "--insecure-http", "--register", "admin"])  # no administrator password
+        os.environ["FINALES_ADMIN_PASSWORD"] = PASSWORD
+        account("elabftw-env")
+        with open(os.devnull, "w") as null, unittest.mock.patch("sys.stdout", null):
+            elabftw_booking.main(common + ["--elabftw", elab.url, "--insecure-http", "--register", "admin"])
+        self.assertTrue(any(t["name"] == "eLabFTW env" for t in Client(URL, "admin", PASSWORD).get("/tenants/")))
+        for key in ("FINALES_PASSWORD", "ELABFTW_API_KEY", "FINALES_ADMIN_PASSWORD"):
+            os.environ.pop(key)
 
 
 if __name__ == "__main__":

@@ -211,9 +211,9 @@ export async function requestDetail(ctx, id) {
   ctx.onLeave(releaseFiles);
   const host = h("div");
   const notes = journal("request", id, { user: ctx.user });
-  const setStatus = (status, message) => api("POST", `/requests/${id}/update_status/`, undefined, { query: { request_id: id, new_status: status, status_change_message: message } });
+  const setStatus = (status, message) => api("POST", `/requests/${encodeURIComponent(id)}/update_status/`, undefined, { query: { request_id: id, new_status: status, status_change_message: message } });
   const load = async () => {
-    const r = await get(`/api/v1/requests/${id}`);
+    const r = await get(`/api/v1/requests/${encodeURIComponent(id)}`);
     const open = r.status === "pending" || r.status === "reserved";
     const byOffers = r.allocation === "offers";
     // Who of the user's tenants could answer: with offers only the one

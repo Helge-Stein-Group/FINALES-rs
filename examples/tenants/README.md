@@ -31,6 +31,11 @@ for them and serves what it is awarded (finales-rs only). Asking is
 `tenant.request_and_wait(quantity, methods, parameters, priority="high")`.
 The docstrings in the file describe the rest.
 
+The URL is `http://…` or `https://…` (anything else raises `FinalesError`);
+`https://` needs nothing extra. A plain `http://` URL to another machine
+gives one warning, because the password and the token can then be read
+on the way. A redirect to another address is not followed.
+
 ## PerQueue
 
 [PerQueue](https://asm-dtu.gitlab.io/perqueue/) runs workflows of Python
@@ -48,8 +53,9 @@ again. On finales-rs it also notes on the request that it is in the queue.
 
 ```
 cd my-perqueue-project        # where `pq init` was run
+export FINALES_PASSWORD=... FINALES_ADMIN_PASSWORD=...
 python3 /path/to/perqueue_bridge.py --url http://127.0.0.1:13371 \
-    --username perqueue --password ... --register admin <admin password> \
+    --username perqueue --register admin \
     --quantity formation_energy --method perqueue_workflow \
     --task /path/to/perqueue_tasks/relax.py --resources 1:local:10m
 ```
@@ -58,6 +64,15 @@ python3 /path/to/perqueue_bridge.py --url http://127.0.0.1:13371 \
 server; leave it out when an administrator has registered them. Replace
 `relax.py` with your task: its `main(**parameters)` returns `(True, data)`
 with `data` as the capability's result schema describes it.
+
+Passwords are read from the environment (`FINALES_PASSWORD`, and
+`FINALES_ADMIN_PASSWORD` for `--register`). `--password ...` and
+`--register admin <password>` still work, but other users of the machine
+can see them in the list of processes.
+
+The task receives only the parameters that the capability's input schema
+declares under `properties`; anything else in a request is left out and
+logged. Declare every argument your task takes.
 
 To check against your PerQueue version: the bridge calls
 `PersistentQueue().submit(Workflow([Task(code, args, resources, name=...)]))`,
@@ -84,10 +99,18 @@ that is a *Capability request* step followed by *Record schedule* (see
 `../sdc-measurement.bpmn`, and `docs/people-and-labs.md`).
 
 ```
+export FINALES_PASSWORD=... FINALES_ADMIN_PASSWORD=... ELABFTW_API_KEY=<key>
 python3 elabftw_booking.py --url http://127.0.0.1:13371 \
-    --username elabftw-booking --password ... --register admin <admin password> \
-    --elabftw https://eln.example.org --api-key <key> --hours 8-18
+    --username elabftw-booking --register admin \
+    --elabftw https://eln.example.org --hours 8-18
 ```
+
+The secrets are read from the environment; `--password`, `--api-key` and
+`--register admin <password>` still work, but are visible to other users
+of the machine. eLabFTW has to be given as `https://`; `--insecure-http`
+allows `http://` for a test installation. A resource is booked, by title
+or by id, only if booking is switched on for it, and a duration has to be
+15 to 1440 minutes.
 
 It offers the same capability as the simulated calendar of `finales demo`.
 Do not run both against one server unless that is what you want: either
