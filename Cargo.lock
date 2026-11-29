@@ -25,6 +25,15 @@ name = "finales-core"
 version = "0.1.0"
 
 [[package]]
+name = "finales-fuzz"
+version = "0.1.0"
+dependencies = [
+ "finales-bpmn",
+ "finales-core",
+ "finales-server",
+]
+
+[[package]]
 name = "finales-schemas"
 version = "0.1.0"
 dependencies = [

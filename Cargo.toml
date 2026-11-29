@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/finales-core", "crates/finales-schemas", "crates/finales-bpmn", "crates/finales-server", "crates/finales-tenant", "crates/finales-cli"]
+members = ["crates/finales-core", "crates/finales-schemas", "crates/finales-bpmn", "crates/finales-server", "crates/finales-tenant", "crates/finales-cli", "crates/finales-fuzz"]
 
 [workspace.package]
 version = "0.1.0"

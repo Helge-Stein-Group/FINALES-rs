@@ -7,3 +7,4 @@ __pycache__/
 /docs/_build
 /docs/reference/http-api.md
 /packaging/admin-password.txt
+/fuzz-findings

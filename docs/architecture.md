@@ -120,6 +120,36 @@ work budget, with no access to anything but the variables.
 
 There is no TLS. Run it behind a reverse proxy.
 
+## Fuzzing
+
+`crates/finales-fuzz` feeds random and mutated inputs to everything here
+that reads what a user sends: the JSON, XML and BPMN parsers, the regular
+expression and FEEL engines, the JSON Schema validator, forms, the small
+codecs, and the HTTP reader (as raw bytes on a socket). A second mode
+starts a demo server and calls its routes as ordinary users with random
+paths and bodies. It uses the standard library only.
+
+```
+cargo build --release -p finales-fuzz -p finales-cli
+./target/release/finales-fuzz run --seconds 60 --seed 1
+./target/release/finales-fuzz api --server ./target/release/finales --seconds 120
+./target/release/finales-fuzz show feel 1 64819     # print one input again
+```
+
+A finding is a panic (also one the server catches), a process that dies
+or hangs, one input that takes more than two seconds, a document that
+changes when written and read again, or, for the API, an answer with
+status 500 or a server that stops answering. Findings are written to
+`fuzz-findings/`. Each target runs in a process of its own, because a
+stack overflow cannot be caught. CI runs a few seconds of it on every
+push; longer runs with other seeds are worth doing after changes to a
+parser.
+
+It is not coverage-guided: inputs come from grammars and from mutating a
+few seeds, so it finds what those reach. A coverage-guided fuzzer
+(cargo-fuzz) would go deeper and needs a nightly toolchain and outside
+crates, which this project does not use.
+
 ## The web interface
 
 Plain ES modules, hand-written CSS, hand-drawn SVG symbols; no framework,

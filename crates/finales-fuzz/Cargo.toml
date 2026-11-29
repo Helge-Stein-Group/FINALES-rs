@@ -1,0 +1,13 @@
+[package]
+name = "finales-fuzz"
+description = "A fuzzer for the parsers, interpreters and HTTP layer of finales-rs. Standard library only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+finales-core.workspace = true
+finales-bpmn.workspace = true
+finales-server.workspace = true

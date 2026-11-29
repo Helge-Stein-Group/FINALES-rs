@@ -98,7 +98,7 @@ pub struct Expr {
 pub fn parse(source: &str) -> Result<Expr, FeelError> {
     let toks = lex(source)?;
     let steps = 100_000 + 8 * toks.len();
-    let mut p = Parser { toks, pos: 0, depth: 0, high: 0, steps, end: source.chars().count() };
+    let mut p = Parser { toks, pos: 0, depth: 0, calls: 0, high: 0, steps, end: source.chars().count() };
     let root = p.expr()?;
     if p.pos < p.toks.len() {
         return Err(FeelError::at("unexpected input after the end of the expression", p.toks[p.pos].1));
@@ -447,6 +447,11 @@ struct Parser {
     toks: Vec<(Tok, usize)>,
     pos: usize,
     depth: usize,
+    /// How many expressions are being parsed inside one another. `depth`
+    /// counts only while a primary is open; an index (`a[b[c[…`) or a
+    /// test (`1 in (1 in (…`) starts a new expression after its primary
+    /// is closed, and nests all the same.
+    calls: usize,
     /// The height of the tallest node parsed since the enclosing node was
     /// begun; see [`Parser::begin`].
     high: usize,
@@ -546,7 +551,12 @@ impl Parser {
     }
 
     fn expr(&mut self) -> Result<Node, FeelError> {
-        self.or()
+        self.calls += 1;
+        let node = if self.calls > MAX_NESTING + 8 { Err(self.too_deep()) } else { self.or() };
+        // Counted down on failure too: the parser tries some readings and
+        // falls back to others.
+        self.calls -= 1;
+        node
     }
 
     fn or(&mut self) -> Result<Node, FeelError> {
@@ -2228,6 +2238,31 @@ mod tests {
             assert!(evaluate(&chained, &scope).is_ok());
         };
         std::thread::Builder::new().stack_size(1 << 20).spawn(work).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn expressions_nested_behind_a_closed_primary_are_counted_too() {
+        // Found by fuzzing: each index starts an expression of its own
+        // after its primary is closed, so the nesting went uncounted.
+        let scope = Scope::new();
+        for shown in [
+            "a".to_string() + &"[a".repeat(50_000),
+            "sum(items".to_string() + &"[tems".repeat(20_000),
+            "1".to_string() + &" in (1".repeat(50_000),
+            "x".to_string() + &" between (x".repeat(50_000),
+            "a".to_string() + &"[a".repeat(5_000) + &"]".repeat(5_000),
+            "f(".repeat(50_000),
+            "{a: ".repeat(50_000),
+            "if x then ".repeat(50_000),
+            "for i in ".repeat(50_000),
+            "some i in ".repeat(50_000),
+            "not(".repeat(50_000),
+        ] {
+            // Any refusal will do; what matters is that there is an answer.
+            assert!(evaluate(&shown, &scope).is_err(), "{}", &shown[..40]);
+        }
+        let fine = "a".to_string() + &"[a".repeat(60) + &"]".repeat(60);
+        assert!(parse(&fine).is_ok());
     }
 
     #[test]
