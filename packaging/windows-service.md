@@ -9,10 +9,10 @@ finales.exe --data-dir C:\ProgramData\finales db add user <name> --usergroup adm
 finales.exe --data-dir C:\ProgramData\finales server start --ip 127.0.0.1 --port 13371
 ```
 
-Before the first start, write a long random line into
-`C:\ProgramData\finales\secret.key` (at least 32 characters). The server
-would otherwise make one up, and on Windows it has no direct access to the
-system's random generator (see `docs/clients.md`).
+On its first start the server makes the secret that signs the sign-in
+tokens with the system's random generator and keeps it in
+`C:\ProgramData\finales\secret.key`. To choose it yourself, write a long
+random line (at least 32 characters) into that file beforehand.
 
 The data directory holds the password hashes and `secret.key`, the key
 that signs sign-in tokens. Restrict it to the account the server runs

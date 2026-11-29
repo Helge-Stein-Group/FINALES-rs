@@ -224,11 +224,10 @@ To build the image yourself: `docker build -t finales-rs .`
 Windows when a version tag is pushed. Only the Linux build was made and
 run here. Two things to know for the others:
 
-* On Windows the secret that signs the sign-in tokens is seeded through
-  the standard library's randomness rather than read from the system's
-  generator. For anything beyond trying it out, write a long random line
-  of your own into `secret.key` in the data directory before the first
-  start.
+* On Windows, as on Linux and macOS, random values (the secret that signs
+  the sign-in tokens, salts, ids) come from the system's generator; the
+  server stops with a message rather than use anything weaker. The Windows
+  code for this has been compiled but not run here.
 * The data directory holds everything: `snapshot.json`, `journal.jsonl`,
   `secret.key` and `blobs/`. Back it up as a whole, with the server
   stopped or from a file system snapshot.

@@ -112,6 +112,11 @@ and `GET /docs` answers, because existing clients rely on each of these.
     the tenant that posted it. See
     [Who may do what](people-and-labs.md#who-may-do-what).
 24. **`/database_dump/{key}` needs an administrator** as well as the key.
+25. **Requests are read strictly and within limits.** A request that two
+    HTTP implementations could frame differently (`Content-Length` with
+    `Transfer-Encoding`, bare line feeds, folded headers, `%2F` in the path)
+    is refused with 400; slow requests end with 408, and one address gets
+    at most 64 connections. FINALES2 leaves all of this to uvicorn.
 
 ## The reference tenant
 
