@@ -232,7 +232,9 @@ fn over_long_names_and_passwords_are_refused_without_hashing() {
     server.user("ada", &[]);
     let before = server.app.auth.verifications();
     assert_eq!(sign_in_from(&server, &"a".repeat(65), PASSWORD, "").0, 401);
-    assert_eq!(sign_in_from(&server, &"a".repeat(100_000), PASSWORD, "").0, 401);
+    assert_eq!(sign_in_from(&server, &"a".repeat(60_000), PASSWORD, "").0, 401);
+    // Beyond what a request without credentials may carry at all.
+    assert_eq!(sign_in_from(&server, &"a".repeat(100_000), PASSWORD, "").0, 413);
     assert_eq!(sign_in_from(&server, "ada", &"p".repeat(1025), "").0, 401);
     assert_eq!(server.app.auth.verifications(), before);
     // And they are not counted against the account.

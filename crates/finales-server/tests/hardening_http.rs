@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use support::{eventually, TestServer};
+use support::{eventually, TestServer, PASSWORD};
 
 /// Answers every request with what it saw of it.
 struct Echo;
@@ -556,7 +556,7 @@ fn every_response_isolates_itself_from_other_origins() {
         .upload("/api/v1/attachments", &[("filename", "page.html")], "text/html", b"<script>alert(1)</script>")
         .unwrap();
     let token = ada
-        .post("/user_management/authenticate", &obj! { "username" => "ada", "password" => "password-of-ada" })
+        .post("/user_management/authenticate", &obj! { "username" => "ada", "password" => PASSWORD })
         .unwrap();
     let head = head_of(
         &server,
