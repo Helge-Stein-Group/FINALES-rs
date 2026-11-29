@@ -26,16 +26,22 @@ Database (stop the server first; it holds the store while it runs)
 Server
   server start [--ip 127.0.0.1] [--port 13371]
                [--result-validation strict|warn|off] [--ui-dir <dir>]
-               [--no-fsync] [--access-log] [--max-file-gib 64]
-               [--token-minutes 1440] [--trusted-proxy]
+               [--no-fsync] [--access-log] [--token-minutes 1440]
+               [--trusted-proxy] [--max-file-gib 16] [--user-quota-gib 50]
+               [--max-connections 512] [--max-connections-per-address 64]
       --ip: the address to listen on; by default this computer only.
           The server speaks plain HTTP: to serve other computers, put a
           reverse proxy with TLS in front (docs/clients.md) rather than
           listening on 0.0.0.0.
       --max-file-gib: the largest file an upload in parts may grow to.
+      --user-quota-gib: how much one user's files may take together
+          (0: no limit; administrators are exempt).
+      --max-connections-per-address: connections one other computer may
+          hold at a time. Not counted for this computer itself.
       --token-minutes: how long a sign-in lasts.
       --trusted-proxy: a reverse proxy in front sets X-Forwarded-For;
-          failed sign-ins are then counted per address it reports.
+          connections and failed sign-ins are then counted per address
+          it reports. Only with a proxy that overwrites that header.
 
 Archiving (stop the server first)
   export nomad --out <file.zip> [--instance <key>]... [--request <uuid>]...

@@ -131,6 +131,12 @@ pub struct Limits {
     /// `trust_forwarded_for` it is the number of requests being handled
     /// for one forwarded address instead.
     pub max_connections_per_peer: usize,
+    /// Connections from this computer itself are not counted against
+    /// `max_connections_per_peer`. A reverse proxy on the same machine
+    /// would otherwise make all its users share one allowance. (With
+    /// `trust_forwarded_for` the address counted is the one the proxy
+    /// names, so the cap then applies per user again.)
+    pub loopback_exempt: bool,
     /// Take the client's address from the last entry of `X-Forwarded-For`.
     /// Only for a server whose every connection comes from a reverse proxy
     /// that sets this header itself; anyone else could claim any address.
@@ -157,6 +163,7 @@ impl Default for Limits {
             max_connections: 512,
             reserved_connections: 8,
             max_connections_per_peer: 64,
+            loopback_exempt: false,
             trust_forwarded_for: false,
             idle_timeout: Duration::from_secs(5),
             head_timeout: Duration::from_secs(10),
@@ -653,8 +660,10 @@ impl Gate {
 
     /// Counts `peer` in, unless it already has as many places as allowed.
     fn count_peer(state: &mut GateState, peer: IpAddr, limits: &Limits) -> bool {
+        let most =
+            if limits.loopback_exempt && peer.is_loopback() { usize::MAX } else { limits.max_connections_per_peer };
         let count = state.per_peer.entry(peer).or_insert(0);
-        if *count >= limits.max_connections_per_peer {
+        if *count >= most {
             if *count == 0 {
                 state.per_peer.remove(&peer);
             }

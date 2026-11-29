@@ -218,6 +218,19 @@ export async function signIn(username, password, stay = false) {
   }
 }
 
+/** Goes on with a token the server issued in place of the one in use
+    (after a password change, which ends every earlier session). */
+export function renewToken(fresh) {
+  if (!fresh) return;
+  const stay = (() => { try { return localStorage.getItem(TOKEN_KEY) !== null; } catch { return false; } })();
+  token = fresh;
+  try {
+    (stay ? localStorage : sessionStorage).setItem(TOKEN_KEY, token);
+  } catch {
+    // Without storage the session lasts as long as the page.
+  }
+}
+
 /** Signs out: the server ends the session, this device forgets it. */
 export async function signOut() {
   const held = token;

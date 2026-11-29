@@ -1,7 +1,7 @@
 // Accounts and the server.
 
 import { h, mount, icon } from "../lib/dom.js";
-import { get, post, patch, put } from "../lib/api.js";
+import { get, post, patch, put, renewToken } from "../lib/api.js";
 import { pageHead, table, mark, toast, formDialog, field, act, exportForNomad } from "../lib/widgets.js";
 import * as brand from "../lib/brand.js";
 import { when } from "../lib/format.js";
@@ -14,7 +14,7 @@ async function addUser() {
   const groups = h("input", { type: "text", placeholder: "lab, purchasing" });
   return formDialog({
     title: "Add user", submitLabel: "Add user",
-    body: h("div.stack-s", field("User name", name), field("Password", password, { hint: "At least 8 characters." }),
+    body: h("div.stack-s", field("User name", name), field("Password", password, { hint: "At least 8 characters, 10 for administrators." }),
       field("Groups", groups, { hint: "Comma-separated. Members of “admin” are administrators." })),
     submit: async () => post("/api/v1/users", { username: name.value.trim(), password: password.value, usergroups: groupsOf(groups.value) }),
   });
@@ -35,13 +35,14 @@ function ownPassword() {
   const next = h("input", { type: "password", required: true, minlength: "8", autocomplete: "new-password" });
   const problem = h("div.notice.bad", { role: "alert", hidden: true });
   const button = h("button", { type: "submit" }, "Change password");
-  const form = h("form.stack-s.narrow", field("Current password", current), field("New password", next, { hint: "At least 8 characters." }), problem, h("div", button));
+  const form = h("form.stack-s.narrow", field("Current password", current), field("New password", next, { hint: "At least 8 characters, 10 for administrators." }), problem, h("div", button));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     problem.hidden = true;
     button.disabled = true;
     try {
-      await post("/api/v1/me/password", { current: current.value, new: next.value });
+      const answer = await post("/api/v1/me/password", { current: current.value, new: next.value });
+      renewToken(answer && answer.access_token);
       form.reset();
       toast("Password changed.");
     } catch (error) {

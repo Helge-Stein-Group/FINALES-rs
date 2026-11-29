@@ -41,16 +41,22 @@ Database (stop the server first; it holds the store while it runs)
 Server
   server start [--ip 127.0.0.1] [--port 13371]
                [--result-validation strict|warn|off] [--ui-dir <dir>]
-               [--no-fsync] [--access-log] [--max-file-gib 64]
-               [--token-minutes 1440] [--trusted-proxy]
+               [--no-fsync] [--access-log] [--token-minutes 1440]
+               [--trusted-proxy] [--max-file-gib 16] [--user-quota-gib 50]
+               [--max-connections 512] [--max-connections-per-address 64]
       --ip: the address to listen on; by default this computer only.
           The server speaks plain HTTP: to serve other computers, put a
           reverse proxy with TLS in front (docs/clients.md) rather than
           listening on 0.0.0.0.
       --max-file-gib: the largest file an upload in parts may grow to.
+      --user-quota-gib: how much one user's files may take together
+          (0: no limit; administrators are exempt).
+      --max-connections-per-address: connections one other computer may
+          hold at a time. Not counted for this computer itself.
       --token-minutes: how long a sign-in lasts.
       --trusted-proxy: a reverse proxy in front sets X-Forwarded-For;
-          failed sign-ins are then counted per address it reports.
+          connections and failed sign-ins are then counted per address
+          it reports. Only with a proxy that overwrites that header.
 
 Archiving (stop the server first)
   export nomad --out <file.zip> [--instance <key>]... [--request <uuid>]...
@@ -356,16 +362,38 @@ pub fn server_config(args: &Args, data_dir: Option<PathBuf>) -> Result<Config, S
         ui_dir: args.value("ui-dir").map(PathBuf::from),
         dump_key: std::env::var("KEY_DATABASE_DUMP_ENDPOINT_ACCESS").ok().filter(|k| !k.is_empty()),
         access_log: args.switch("access-log"),
-        max_file_bytes: args.number::<u64>("max-file-gib", 64)?.max(1).saturating_mul(1 << 30),
+        max_file_bytes: args.number::<u64>("max-file-gib", 16)?.max(1).saturating_mul(1 << 30),
+        user_quota_bytes: args.number::<u64>("user-quota-gib", 50)?.saturating_mul(1 << 30),
         token_minutes,
         trusted_proxy: args.switch("trusted-proxy"),
-        // limits: wired after merge
         ..Config::default()
     })
 }
 
+/// What the HTTP server allows, from the options of `server start` and
+/// `demo`.
+pub fn server_limits(args: &Args) -> Result<Limits, String> {
+    let defaults = Limits::default();
+    let max_connections = args.number::<usize>("max-connections", defaults.max_connections)?;
+    if max_connections <= defaults.reserved_connections {
+        return Err(format!("--max-connections: use more than {}", defaults.reserved_connections));
+    }
+    Ok(Limits {
+        max_connections,
+        max_connections_per_peer: args
+            .number::<usize>("max-connections-per-address", defaults.max_connections_per_peer)?
+            .max(1),
+        // Behind a proxy that is trusted, clients are told apart by the
+        // address it names; without one, a proxy on this computer must
+        // not make all its users share one allowance.
+        trust_forwarded_for: args.switch("trusted-proxy"),
+        loopback_exempt: true,
+        ..defaults
+    })
+}
+
 /// The options `server start` and `demo` share (see [`server_config`]).
-const SERVER_OPTIONS: [&str; 9] = [
+const SERVER_OPTIONS: [&str; 12] = [
     "ip",
     "port",
     "result-validation",
@@ -375,7 +403,9 @@ const SERVER_OPTIONS: [&str; 9] = [
     "max-file-gib",
     "token-minutes",
     "trusted-proxy",
-    // limits: wired after merge
+    "user-quota-gib",
+    "max-connections",
+    "max-connections-per-address",
 ];
 
 /// Where the server listens unless told otherwise: on this computer only.
@@ -442,7 +472,7 @@ fn server_start(args: &Args) -> Result<(), String> {
     warn_if_exposed(&listener);
     app.spawn_timer_thread();
     println!("finales-rs is serving {} (data in {})", shown_address(&listener), data_dir(args).display());
-    http::serve(listener, app, Limits::default()).map_err(|e| format!("the server stopped: {e}"))
+    http::serve(listener, app, server_limits(args)?).map_err(|e| format!("the server stopped: {e}"))
 }
 
 /// Dummy data for development, after `finales devtest populate-db`.
@@ -603,7 +633,8 @@ fn run_demo(args: &Args) -> Result<(), String> {
     let url = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
     app.spawn_timer_thread();
     let handler = app.clone();
-    let server = std::thread::spawn(move || http::serve(listener, handler, Limits::default()));
+    let limits = server_limits(args)?;
+    let server = std::thread::spawn(move || http::serve(listener, handler, limits));
 
     if fresh {
         eprintln!("Setting up the demo (accounts, capabilities, simulated tenants, example processes) ...");
@@ -618,7 +649,7 @@ fn run_demo(args: &Args) -> Result<(), String> {
         println!("finales-rs demo is serving {address}");
         println!();
         println!("  Sign in as   admin   administrator");
-        println!("               ada     researcher (group research): places orders, reviews results");
+        println!("               ada     researcher (groups research, modeler): places orders, reviews results, deploys processes");
         println!("               lena    lab staff (group lab): carries samples");
         println!("               omar    purchasing (group purchasing): approves large orders");
         println!("  Password     {password}   (the same for all four)");

@@ -126,7 +126,7 @@ keeps them in a temporary directory while it runs.
 | Limit | Default | Server setting |
 |---|---|---|
 | One file | 16 GiB | `max_file_bytes` (`finales server start --max-file-gib <n>`) |
-| All files of one user | 50 GiB | `user_quota_bytes`; 0 for no limit |
+| All files of one user | 50 GiB | `finales server start --user-quota-gib <n>`; 0 for no limit |
 | Uploads one user has open at a time | 8 | `max_open_uploads_per_user`; 0 for no limit |
 
 What counts for a user is every attachment they added, at its full size

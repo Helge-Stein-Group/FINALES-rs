@@ -166,6 +166,16 @@ pub fn check_result_status(db: &Db, user: &User, result: &ResultRecord) -> Resul
 /// Whether a result of `tenant_uuid`, posted by `user`, is accepted for
 /// `request`. That the user acts for the tenant is checked before.
 pub fn check_result_for(db: &Db, user: &User, request: &Request, tenant_uuid: &str) -> Result<(), ApiError> {
+    // A result comes from a tenant that offers what was asked for: being
+    // a member of some tenant is not enough to answer any open request.
+    let offers =
+        db.tenants.get(tenant_uuid).is_some_and(|t| !t.methods_for(&request.quantity, &request.methods).is_empty());
+    if !offers && !user.is_admin() {
+        return Err(ApiError::forbidden(format!(
+            "The tenant does not offer {} by any of the methods request {} asks for",
+            request.quantity, request.uuid
+        )));
+    }
     let holders = holders(db, request);
     if let Some(holder) = holders.first() {
         if !holders.iter().any(|t| t.uuid == tenant_uuid) {

@@ -555,9 +555,8 @@ fn every_response_isolates_itself_from_other_origins() {
     let stored = ada
         .upload("/api/v1/attachments", &[("filename", "page.html")], "text/html", b"<script>alert(1)</script>")
         .unwrap();
-    let token = ada
-        .post("/user_management/authenticate", &obj! { "username" => "ada", "password" => PASSWORD })
-        .unwrap();
+    let token =
+        ada.post("/user_management/authenticate", &obj! { "username" => "ada", "password" => PASSWORD }).unwrap();
     let head = head_of(
         &server,
         &format!("/api/v1/attachments/{}/content", stored.str_at("id").unwrap()),

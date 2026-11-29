@@ -1268,7 +1268,7 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
                 access::check_read_instance(&db, user, key)?;
                 record::instance_record(&db, key, Some(user))
             }
-                .ok_or_else(|| ApiError::not_found("there is no such process instance"))?;
+            .ok_or_else(|| ApiError::not_found("there is no such process instance"))?;
             Ok(Response::bytes(200, "application/json", found.to_pretty().into_bytes())
                 .header("content-disposition", format!("attachment; filename=\"{key}.record.json\""))
                 .header("cache-control", "no-store"))

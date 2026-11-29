@@ -211,7 +211,13 @@ fn results_come_only_from_the_tenant_a_request_is_with() {
     assert_eq!(status_of(w.omar.post("/results/", &result_for(&id, unknown))), 400);
     assert_eq!(status_of(w.omar.post("/results/", &result_for(&id, &w.lab))), 403);
     let own = w.omar.post("/results/", &result_for(&id, &w.purchasing));
-    assert!(detail_of(own).contains("only that tenant can post its result"));
+    assert!(detail_of(own).contains("does not offer"));
+    // Nor a request that nobody has taken yet: his tenant does not offer
+    // what it asks for.
+    let open = w.ask();
+    let early = w.omar.post("/results/", &result_for(&open, &w.purchasing));
+    assert_eq!(status_of(early), 403);
+    assert_eq!(w.request(&open)["status"], Json::from("pending"));
     assert_eq!(status_of(w.omar.post("/results/post_unsolicited_result/", &result_for("", &w.lab))), 403);
     assert_eq!(status_of(w.omar.post("/results/post_unsolicited_result/", &result_for("", unknown))), 400);
     assert_eq!(w.request(&id)["status"], Json::from("reserved"));

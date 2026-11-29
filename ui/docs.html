@@ -41,7 +41,8 @@
 <section><div class="sectionhead"><h2>Session</h2></div>
 <div class="tablewrap"><table class="datasheet"><thead><tr><th>Method</th><th>Path</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>GET</code></td><td><code>/api/v1/me</code></td><td>The signed-in user, with groups and tenants.</td></tr>
-<tr><td><code>POST</code></td><td><code>/api/v1/me/password</code></td><td><code>{current, new}</code></td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/me/password</code></td><td><code>{current, new}</code>. Ends every earlier sign-in of the user; the answer carries a new <code>access_token</code>.</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/me/logout</code></td><td>Signs the user out everywhere: every token issued so far stops working.</td></tr>
 <tr><td><code>GET</code></td><td><code>/api/v1/changes</code></td><td>Long poll. <code>since</code> (a sequence number) and <code>wait</code> (seconds); answers <code>{seq, topics}</code> when data changed. With <code>topics=requests,offers</code> only changes to those tables end the wait: this is how a tenant learns of a request at once.</td></tr>
 <tr><td><code>GET</code></td><td><code>/api/v1/overview</code></td><td>Counts, what needs attention, recent activity.</td></tr>
 </tbody></table></div></section>
@@ -142,6 +143,7 @@
 <tr><td><code>GET</code></td><td><code>/api/v1/requests/{id}</code></td><td>A request with its status log and results.</td></tr>
 <tr><td><code>GET, POST</code></td><td><code>/api/v1/users</code></td><td>Administrators. POST <code>{username, password, usergroups}</code>.</td></tr>
 <tr><td><code>PATCH</code></td><td><code>/api/v1/users/{name}</code></td><td><code>{usergroups, active, password}</code> (administrators).</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/v1/users/{name}/unlock</code></td><td>Administrators. Lifts a sign-in lockout after too many wrong passwords.</td></tr>
 <tr><td><code>GET</code></td><td><code>/api/v1/admin/info</code></td><td>Version, configuration, record counts (administrators).</td></tr>
 </tbody></table></div></section>
 </main>

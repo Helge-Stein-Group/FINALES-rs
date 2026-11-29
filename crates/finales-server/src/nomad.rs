@@ -1187,7 +1187,14 @@ pub fn prepare(db: &Db, blobs: &Blobs, scope: &Scope, now: Timestamp, limits: Li
                 .iter()
                 .filter(|r| r.origin.as_ref().is_some_and(|o| o.instance == key))
                 .filter_map(|r| r.handler.as_deref())
-                .filter(|handler| db.instances.contains(handler)),
+                // A lab's own run goes along only for those who may read
+                // it; to everyone else the request and its result are
+                // what there is to see.
+                .filter(|handler| {
+                    db.instances.get(handler).is_some_and(|served| {
+                        scope.viewer.as_ref().is_none_or(|viewer| crate::access::may_read_instance(db, viewer, served))
+                    })
+                }),
         );
     }
     instances.sort_by(|a, b| a.started_at.cmp(&b.started_at));
