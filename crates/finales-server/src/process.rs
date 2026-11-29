@@ -1150,6 +1150,7 @@ pub fn set_variables(db: &mut Db, settings: Settings, key: &str, changes: &Map, 
         .get(key)
         .cloned()
         .ok_or_else(|| ApiError::not_found(format!("there is no process instance {key}")))?;
+    crate::access::check_steer_instance(db, user, key)?;
     if instance.state != InstanceState::Active {
         return Err(ApiError::conflict("the process instance is no longer active"));
     }
@@ -1241,9 +1242,17 @@ pub fn complete_task(db: &mut Db, settings: Settings, key: &str, submitted: &Map
     drive_first(db, settings, Work::CompleteTask { instance: task.instance, token: task.token, variables })
 }
 
+/// Whether a deployed process starts when the message `name` is published.
+pub fn starts_on_message(db: &mut Db, name: &str) -> bool {
+    let keys: Vec<String> = latest_definitions(db).into_iter().map(|d| d.key.clone()).collect();
+    keys.iter().any(|key| model_of(db, key).is_ok_and(|model| model.message_start(name).is_some()))
+}
+
 /// Publishes a message: delivers it to every waiting catch event with the
 /// same name and correlation key, and starts every process with a message
-/// start event of that name. Returns (delivered, started).
+/// start event of that name. Returns (delivered, started). Anyone may
+/// start a process this way; a waiting instance gets the message only
+/// from someone who may steer it.
 pub fn publish_message(
     db: &mut Db,
     settings: Settings,
@@ -1254,6 +1263,10 @@ pub fn publish_message(
 ) -> (usize, usize) {
     let mut queue = VecDeque::new();
     for instance in db.instances.iter().filter(|i| i.state == InstanceState::Active) {
+        // Only to instances the sender may steer; see `access`.
+        if !crate::access::may_message_instance(db, user, instance, correlation) {
+            continue;
+        }
         for token in &instance.tokens {
             let TokenState::Message { name: wanted, correlation: key } = &token.state else { continue };
             if wanted == name && (key.is_none() || key.as_deref() == correlation) {
@@ -1475,6 +1488,7 @@ pub fn replay_instance(db: &mut Db, settings: Settings, source_key: &str, user: 
         .get(source_key)
         .cloned()
         .ok_or_else(|| ApiError::not_found(format!("there is no process instance {source_key}")))?;
+    crate::access::check_steer_instance(db, user, source_key)?;
     if db.replays.contains(source_key) {
         return Err(ApiError::bad_request("this instance is itself a replay; replay the original instead"));
     }

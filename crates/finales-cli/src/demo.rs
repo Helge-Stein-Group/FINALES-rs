@@ -77,9 +77,10 @@ const LABS: [Lab; 3] = [
     },
 ];
 
-/// The people of the demo and the groups they are in.
+/// The people of the demo and the groups they are in. Ada models and
+/// deploys processes, which takes the group `modeler`.
 pub const PEOPLE: [(&str, &[&str]); 4] =
-    [("admin", &["admin"]), ("ada", &["research"]), ("lena", &["lab"]), ("omar", &["purchasing"])];
+    [("admin", &["admin"]), ("ada", &["research", "modeler"]), ("lena", &["lab"]), ("omar", &["purchasing"])];
 
 pub struct DemoOptions {
     /// The password of all four demo accounts.

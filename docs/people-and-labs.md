@@ -239,3 +239,98 @@ API: `POST /api/v1/requests/{id}/offers`, `GET .../offers`,
 What this is not: a market with rounds, counter-offers or billing. The
 agreed price is recorded on the request and exported with it; nothing is
 charged.
+
+## Who may do what
+
+Three words first. An *administrator* is a user in the group `admin`, a
+*modeler* one in the group `modeler`. A user *acts for* a tenant when the
+tenant lists them as a member. A tenant without a list of members is open,
+as in FINALES2: every signed-in user acts for it. Give each tenant its
+members and the rules below mean what they say. Administrators act for
+every tenant; nobody else acts for the built-in `process-engine` tenant.
+
+Two more follow from that. The *requester* of a request acts for the tenant
+that asked (for a request of a process: whoever may steer that process
+instance). A *server* of a request acts for the tenant it is reserved for
+or awarded to; while there is none, for any active tenant that offers what
+it asks for.
+
+**Requests and results.**
+
+| To | you must |
+|---|---|
+| post a request or a result, also an unsolicited one | act for the `tenant_uuid` you name, which must be a registered, active tenant |
+| post the result of a request that is with a tenant (reserved for it, awarded to it, served by its process) | act for that tenant, and name it |
+| retract a request | be its requester |
+| reserve a request | be a server of it |
+| set a request back to pending | have reserved it, or be a server or the requester of it |
+| mark a result deleted or amended | act for the tenant that posted it |
+| list `/pending_requests/?tenant_uuid=` | act for that tenant |
+
+Reserving through `update_status` names no tenant. If exactly one of your
+tenants offers what is asked, the request is noted as being with that
+tenant, and only it can post the result. What a deployed process serves,
+that process answers.
+
+**Reading requests and results is open to every account**, as in FINALES2:
+every signed-in user, including the account of every instrument, can read
+the parameters of every request and the data of every result, and the
+notes and files attached to a request. This is deliberate: tenants find
+their work there, and optimisers learn from each other's results. Do not
+put into a request what not every account of the installation may see;
+run a second installation for work that must stay apart.
+
+**Process instances.**
+
+| To | you must be |
+|---|---|
+| start an instance, also by a message | signed in |
+| read an instance, its record, its replays and its incidents | whoever started it; acting for the tenant whose workflow it is or for the requester of what it serves; someone who has, or has completed, one of its tasks; a modeler; an administrator |
+| change variables, cancel, replay, retry an incident, deliver a message to it | whoever started it; acting for the tenant whose workflow it is; a modeler; an administrator |
+
+A process that another process calls goes with the one that called it.
+The list of instances shows those you may read. The tenant that serves a
+request of an instance may also deliver a message to that instance whose
+correlation key is the id of that request.
+
+**Notes, files, records and exports.** A note or a file is read by its
+author, by administrators, and by whoever may see what it is attached to:
+
+| Attached to | Seen by |
+|---|---|
+| a task | whoever the task is offered to, and whoever completed it |
+| a process instance | whoever may read the instance |
+| a request | every account (see above) |
+| a field of a form | every account |
+| a note | whoever may read the note |
+| nothing | its author and administrators |
+
+Attaching a file or writing a note takes the same: the thing must exist
+and you must be able to see it. A file that others are to fetch (the
+spectra of a result, say) therefore belongs to the request, not to
+nothing. The record of a run and its export for NOMAD are for whoever may
+read the instance; the export of a request is for its requester and its
+servers; the export of everything is for administrators.
+
+**Processes and forms.**
+
+| To | you must be |
+|---|---|
+| draft, check (lint) and start processes | signed in |
+| change or delete a draft | its author, a modeler or an administrator |
+| deploy | a modeler or an administrator |
+| deploy a process with a "Capability requested" start event for a capability that an active tenant already offers | an administrator, unless that tenant names the process as its workflow |
+| add a form | signed in |
+| change or delete a form | whoever created it, acting for a tenant that answers with it, a modeler or an administrator |
+
+Forms stored before their creators were recorded are changed by modelers
+and administrators (and by the tenants that answer with them). Reading
+forms, drafts and deployed processes is open to every account.
+
+**The installation.** Users, tenants, capabilities, branding, the export
+of everything, `/api/v1/admin/info` and `/database_dump/{key}` are for
+administrators.
+
+What the server does by itself is not subject to any of this: a process
+posts its requests and results, and takes on what it provides, in its own
+name.

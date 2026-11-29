@@ -11,6 +11,7 @@
 //!   models, deployments, instances, tasks, forms, incidents, messages and
 //!   administration.
 
+use crate::access;
 use crate::app::App;
 use crate::assets;
 use crate::auth::SignIn;
@@ -301,6 +302,12 @@ fn finales(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[
             // its advertised rule gives. FINALES2 does not know it.
             let found = match text_param(req, "tenant_uuid").and_then(normalize_uuid).and_then(|id| db.tenants.get(&id))
             {
+                Some(tenant) if !access::acts_for(tenant, user) => {
+                    return Err(ApiError::forbidden(format!(
+                        "you are not a member of the tenant {} and cannot act for it",
+                        tenant.name
+                    )))
+                }
                 Some(tenant) => broker::pending_for(&db, tenant, quantity, method),
                 None => broker::pending_requests(&db, quantity, method),
             };
@@ -375,6 +382,7 @@ fn finales(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[
         }
         ("GET", ["tenants"]) => ok(Json::Arr(app.lock().tenants.iter().map(broker::tenant_info).collect())),
         ("GET", ["database_dump", key]) => {
+            admin(user)?;
             // Same rules as FINALES2: the endpoint is closed unless a key
             // other than the placeholder is configured.
             let configured = app.config.dump_key.as_deref().filter(|k| *k != "DEFAULT_KEY_PLACEHOLDER");
@@ -704,6 +712,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
         }
         ("GET", ["v1", "overview"]) => ok(overview(&app.lock(), user)),
         ("GET", ["v1", "admin", "info"]) => {
+            admin(user)?;
             let db = app.lock();
             ok(obj! {
                 "version" => env!("CARGO_PKG_VERSION"),
@@ -1063,6 +1072,11 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                 .ok_or_else(|| ApiError::invalid(&["body", "schema"], "the form document is required"))?;
             forms::check_form(&schema).map_err(|e| ApiError::invalid(&["body", "schema"], e))?;
             let saved = app.transact(|db| {
+                access::check_form_write(db, user, id)?;
+                let created_by = match db.forms.get(id) {
+                    Some(existing) => existing.created_by.clone(),
+                    None => Some(user.username.clone()),
+                };
                 let version = db.forms.get(id).map_or(1, |f| f.version + 1);
                 let form = Form {
                     id: id.to_string(),
@@ -1071,6 +1085,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                     version,
                     updated_at: now,
                     updated_by: Some(user.username.clone()),
+                    created_by,
                 };
                 db.forms.put(form.clone());
                 Ok(form)
@@ -1079,11 +1094,13 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
         }
         ("DELETE", ["v1", "forms", id]) => {
             app.transact(|db| {
+                access::check_form_write(db, user, id)?;
                 db.forms.remove(id).map(|_| ()).ok_or_else(|| ApiError::not_found(format!("there is no form {id}")))
             })?;
             ok(obj! { "deleted" => *id })
         }
         ("POST", ["v1", "forms", "evaluate"]) => {
+            access::check_evaluate(app, req, user)?;
             let value = body(req)?;
             let db = app.lock();
             let (form, mut context) = match (value.get("form"), value.str_at("form_id"), value.str_at("task")) {
@@ -1148,6 +1165,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                     updated_by: Some(user.username.clone()),
                     deployed_version: None,
                     deployed_hash: None,
+                    created_by: Some(user.username.clone()),
                 };
                 db.models.put(draft.clone());
                 Ok(draft)
@@ -1183,6 +1201,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                 .ok_or_else(|| ApiError::invalid(&["body", "xml"], "the BPMN document is required"))?;
             let identity = identify(xml);
             let saved = app.transact(|db| {
+                access::check_draft_write(db, user, id)?;
                 let found = db.models.update(id, |m| {
                     m.xml = xml.to_string();
                     if let Some((process_id, name)) = identity {
@@ -1203,6 +1222,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
         }
         ("DELETE", ["v1", "models", id]) => {
             app.transact(|db| {
+                access::check_draft_write(db, user, id)?;
                 db.models.remove(id).map(|_| ()).ok_or_else(|| ApiError::not_found("there is no such model"))
             })?;
             ok(obj! { "deleted" => *id })
@@ -1210,6 +1230,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
         ("POST", ["v1", "models", id, "deploy"]) => {
             let outcome = app.transact(|db| {
                 let draft = db.models.get(id).cloned().ok_or_else(|| ApiError::not_found("there is no such model"))?;
+                access::check_deploy(db, user, &draft.xml)?;
                 Ok(process::deploy(db, settings, &draft.xml, Some(&draft.id), Some(&user.username)))
             })?;
             deployment_reply(app, outcome)
@@ -1224,6 +1245,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
         }
         ("POST", ["v1", "definitions"]) => {
             // Direct deployment of a BPMN file, for scripts and the CLI.
+            access::check_may_deploy(user)?;
             let xml = if req.header("content-type").is_some_and(|t| t.contains("xml")) {
                 String::from_utf8(req.body.clone())
                     .map_err(|_| ApiError::invalid(&["body"], "the document is not valid UTF-8"))?
@@ -1234,6 +1256,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                     .ok_or_else(|| ApiError::invalid(&["body", "xml"], "the BPMN document is required"))?
             };
             let outcome = app.transact(|db| {
+                access::check_deploy(db, user, &xml)?;
                 let draft_id = identify(&xml).map(|(process_id, name)| {
                     // Keep a draft alongside, so the process can be opened
                     // in the modeler.
@@ -1257,6 +1280,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                                 updated_by: Some(user.username.clone()),
                                 deployed_version: None,
                                 deployed_hash: None,
+                                created_by: Some(user.username.clone()),
                             };
                             let id = draft.id.clone();
                             db.models.put(draft);
@@ -1320,10 +1344,12 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
             let state = text_param(req, "state");
             let process_id = text_param(req, "process_id");
             let definition_key = text_param(req, "definition_key");
+            let readable = access::instance_reader(&db, user);
             let matching: Vec<&finales_bpmn::Instance> = db
                 .instances
                 .iter()
                 .rev()
+                .filter(|i| readable(i))
                 .filter(|i| process_id.is_none_or(|p| i.process_id == p))
                 .filter(|i| definition_key.is_none_or(|d| i.definition_key == d))
                 .filter(|i| match state {
@@ -1343,6 +1369,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                 .get(key)
                 .map(|i| i.definition_key.clone())
                 .ok_or_else(|| ApiError::not_found("there is no such process instance"))?;
+            access::check_read_instance(&db, user, key)?;
             warm_models(&mut db, vec![definition_key]);
             ok(instance_detail(&db, key, user))
         }
@@ -1353,6 +1380,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                 |r| format!("cancelled by {}: {r}", user.username),
             );
             app.transact(|db| {
+                access::check_steer_instance(db, user, key)?;
                 process::drive_first(db, settings, Work::CancelInstance { instance: key.to_string(), reason })
             })?;
             ok(obj! { "canceled" => *key })
@@ -1368,11 +1396,13 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
         ("GET", ["v1", "incidents"]) => {
             let open_only = flag(req, "open", true)?;
             let db = app.lock();
+            let readable = access::instance_reader(&db, user);
             let rows: Vec<Json> = db
                 .incidents
                 .iter()
                 .rev()
                 .filter(|i| !open_only || i.resolved_at.is_none())
+                .filter(|i| db.instances.get(&i.instance).is_some_and(&readable))
                 .take(page(req).0)
                 .map(|i| {
                     let mut row = i.to_json();
@@ -1391,6 +1421,7 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
             app.transact(|db| {
                 let incident =
                     db.incidents.get(key).cloned().ok_or_else(|| ApiError::not_found("there is no such incident"))?;
+                access::check_steer_incident(db, user, key)?;
                 if incident.resolved_at.is_some() {
                     return Err(ApiError::conflict("this incident is already resolved"));
                 }
@@ -1460,6 +1491,8 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
             });
             let variables = object_at(&value, "variables")?;
             let (delivered, started) = app.transact(|db| {
+                let starts = process::starts_on_message(db, name);
+                access::check_message(db, user, name, correlation.as_deref(), starts)?;
                 Ok(process::publish_message(db, settings, name, correlation.as_deref(), &variables, user))
             })?;
             ok(obj! { "delivered" => delivered, "started" => started })
@@ -1634,7 +1667,14 @@ fn overview(db: &Db, user: &User) -> Json {
         db.tasks.iter().rev().filter(|t| t.state == TaskState::Created && t.visible_to(user)).collect();
     let mine = open_tasks.iter().filter(|t| t.assignee.as_deref() == Some(user.username.as_str())).count();
     let available = open_tasks.iter().filter(|t| t.assignee.is_none()).count();
-    let open_incidents: Vec<&Incident> = db.incidents.iter().rev().filter(|i| i.resolved_at.is_none()).collect();
+    let readable = access::instance_reader(db, user);
+    let open_incidents: Vec<&Incident> = db
+        .incidents
+        .iter()
+        .rev()
+        .filter(|i| i.resolved_at.is_none())
+        .filter(|i| db.instances.get(&i.instance).is_some_and(&readable))
+        .collect();
     let pending: Vec<&Request> = db.requests.iter().rev().filter(|r| r.status == RequestStatus::Pending).collect();
     let is_served = |r: &Request| r.methods.iter().any(|m| offered.contains(&(r.quantity.clone(), m.clone())));
     let unserved: Vec<&&Request> = pending.iter().filter(|r| !is_served(r)).collect();
@@ -1665,7 +1705,7 @@ fn overview(db: &Db, user: &User) -> Json {
                    "who" => names.get(r.tenant_uuid.as_str()).copied() },
         ));
     }
-    for i in db.instances.iter().rev().take(30) {
+    for i in db.instances.iter().rev().filter(|i| readable(i)).take(30) {
         let name =
             db.definitions.get(&i.definition_key).and_then(|d| d.name.clone()).unwrap_or_else(|| i.process_id.clone());
         activity.push((
@@ -1678,6 +1718,9 @@ fn overview(db: &Db, user: &User) -> Json {
         }
     }
     for t in db.tasks.iter().rev().take(30).filter(|t| t.state == TaskState::Completed) {
+        if !db.instances.get(&t.instance).is_some_and(&readable) {
+            continue;
+        }
         if let Some(at) = &t.completed_at {
             activity.push((at.clone(), obj! { "at" => at, "kind" => "task_completed", "id" => t.instance, "what" => t.name, "who" => t.completed_by }));
         }

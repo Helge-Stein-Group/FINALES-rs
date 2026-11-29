@@ -11,6 +11,7 @@
 //! * [`http`] and [`api`] — the HTTP server and its routes
 //! * [`app`] — configuration and the shared server state
 
+pub mod access;
 pub mod api;
 pub mod app;
 pub mod assets;

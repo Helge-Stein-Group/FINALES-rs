@@ -285,6 +285,9 @@ json_struct! {
         pub version: u32 = 1,
         pub updated_at: String,
         pub updated_by: Option<String>,
+        /// Who stored the form first. Forms from before this was recorded
+        /// have none.
+        pub created_by: Option<String> = None,
     }
 }
 
@@ -302,6 +305,8 @@ json_struct! {
         pub deployed_version: Option<u32>,
         /// SHA-256 of the XML that was last deployed.
         pub deployed_hash: Option<String>,
+        /// Who made the draft.
+        pub created_by: Option<String> = None,
     }
 }
 

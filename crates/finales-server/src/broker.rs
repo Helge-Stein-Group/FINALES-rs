@@ -14,7 +14,7 @@ use crate::entities::*;
 use crate::error::ApiError;
 use crate::market::{self, Terms};
 use crate::store::Db;
-use crate::{limitations, templates};
+use crate::{access, limitations, templates};
 use finales_core::crypto::{normalize_uuid, uuid4, uuid7};
 use finales_core::schema::{self, describe};
 use finales_core::{obj, FromJson, Json, Map, Timestamp};
@@ -381,15 +381,14 @@ pub fn limitations_report(db: &Db, currently_available: bool) -> Json {
     )
 }
 
-/// Refuses the action when the tenant restricts who may act for it and
-/// `user` is not on the list. Unknown tenant ids pass, as in FINALES2.
+/// Refuses the action unless `tenant_uuid` is a registered, active tenant
+/// that `user` acts for. FINALES2 lets unknown tenant ids through; here
+/// nothing is posted in the name of a tenant that does not exist. What the
+/// engine does by itself (no user) is not checked.
 fn check_may_act(db: &Db, tenant_uuid: &str, user: Option<&User>) -> Result<(), ApiError> {
-    match (db.tenants.get(tenant_uuid), user) {
-        (Some(tenant), Some(user)) if !tenant.may_act(user) => Err(ApiError::forbidden(format!(
-            "you are not a member of the tenant {} and cannot act for it",
-            tenant.name
-        ))),
-        _ => Ok(()),
+    match user {
+        Some(user) => access::check_posts_as(db, tenant_uuid, user),
+        None => Ok(()),
     }
 }
 
@@ -606,6 +605,16 @@ pub fn change_request_status(
     }
     let uuid = normalize_uuid(id).ok_or_else(|| ApiError::bad_request("badly formed hexadecimal UUID string"))?;
     let request = db.requests.get(&uuid).ok_or_else(|| ApiError::bad_request(format!("No request with id: {uuid}")))?;
+    // Who asks matters: the engine (nobody named) may do what it must.
+    let actor = match by {
+        Some(name) => {
+            Some(db.users.get(name).ok_or_else(|| ApiError::forbidden("only a signed-in user can change a status"))?)
+        }
+        None => None,
+    };
+    if let Some(user) = actor {
+        access::check_request_status(db, user, request, status)?;
+    }
     let fast = request.qos == "critical_latency";
     match request.status {
         RequestStatus::Resolved => {
@@ -637,12 +646,23 @@ pub fn change_request_status(
     let handled = request.handler.as_ref().and_then(|key| db.instances.get(key)).is_some_and(|i| i.ended_at.is_none());
     let was_served =
         !handled && (request.awarded.is_some() || request.served_by.is_some() || request.schedule.is_some());
+    // Reserved by a user who names no tenant: if only one of theirs offers
+    // it, the request is with that tenant from now on.
+    let reserved_for = match (status, actor) {
+        (RequestStatus::Reserved, Some(user)) if request.served_by.is_none() => {
+            access::reserving_tenant(db, user, request)
+        }
+        _ => None,
+    };
     if fast {
         db.defer_sync();
     }
     db.requests.update(&uuid, |r| {
         r.status = status;
         r.status_log.push(log_entry(status.as_str(), message, by, now));
+        if reserved_for.is_some() {
+            r.served_by = reserved_for;
+        }
     });
     match status {
         // Back to pending: whoever had it has let go of it.
@@ -776,6 +796,10 @@ pub fn create_result(
         }
     }
 
+    if let (Some(user), false) = (user, unsolicited) {
+        access::check_result_for(db, user, request, &new.tenant_uuid)?;
+    }
+
     let mut schema_violations = Vec::new();
     if validation != ResultValidation::Off {
         let capability = find_capability(db, &new.quantity, method)
@@ -876,6 +900,11 @@ pub fn change_result_status(
         ));
     }
     let uuid = normalize_uuid(id).ok_or_else(|| ApiError::bad_request("badly formed hexadecimal UUID string"))?;
+    if let (Some(name), Some(result)) = (by, db.results.get(&uuid)) {
+        let user =
+            db.users.get(name).ok_or_else(|| ApiError::forbidden("only a signed-in user can change a status"))?;
+        access::check_result_status(db, user, result)?;
+    }
     let changed = db.results.update(&uuid, |r| {
         r.status = status;
         r.status_log.push(log_entry(status.as_str(), message, by, now));
