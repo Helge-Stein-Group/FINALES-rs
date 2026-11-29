@@ -13,7 +13,7 @@ use finales_server::http::{self, Limits};
 use finales_server::{ApiError, App, Config};
 use std::collections::BTreeMap;
 use std::io::{BufRead, IsTerminal, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -26,6 +26,10 @@ Usage: finales [--data-dir <dir>] <command>
 Database (stop the server first; it holds the store while it runs)
   db init
   db add user <username> [--password <password>] [--usergroup <group>]...
+      Without --password the password is asked for (or read from standard
+      input when that is not a terminal). A password on the command line
+      is visible to other local users. At least 8 characters, 10 for the
+      group \"admin\"; not the username, not a common password.
   db add capability --input-filepath <file.json>
   db add tenant --input-filepath <file.json>
   db add builtin-capabilities
@@ -35,10 +39,18 @@ Database (stop the server first; it holds the store while it runs)
   db get tenant-uuid [--input-name <name>]
 
 Server
-  server start [--ip 0.0.0.0] [--port 13371]
+  server start [--ip 127.0.0.1] [--port 13371]
                [--result-validation strict|warn|off] [--ui-dir <dir>]
                [--no-fsync] [--access-log] [--max-file-gib 64]
+               [--token-minutes 1440] [--trusted-proxy]
+      --ip: the address to listen on; by default this computer only.
+          The server speaks plain HTTP: to serve other computers, put a
+          reverse proxy with TLS in front (docs/clients.md) rather than
+          listening on 0.0.0.0.
       --max-file-gib: the largest file an upload in parts may grow to.
+      --token-minutes: how long a sign-in lasts.
+      --trusted-proxy: a reverse proxy in front sets X-Forwarded-For;
+          failed sign-ins are then counted per address it reports.
 
 Archiving (stop the server first)
   export nomad --out <file.zip> [--instance <key>]... [--request <uuid>]...
@@ -49,11 +61,15 @@ Archiving (stop the server first)
 
 Trying it out
   demo [--ip 127.0.0.1] [--port 13371] [--password <password>] [--delay-ms 1500]
+       [--token-minutes 1440] [--trusted-proxy]
       A server with example processes, forms, people and simulated lab
       tenants. Keeps everything in memory unless --data-dir is given.
+      All demo accounts share one password (made up and printed unless
+      given; at least 10 characters): not for other computers to reach.
   tenant simulate --url <http://host:port> --username <administrator>
                   [--password <password>] [--with-courier] [--delay-ms 1500]
-      Simulated lab tenants for a running finales-rs server.
+      Simulated lab tenants for a running finales-rs server. Without
+      --password the password is asked for.
   devtest populate-db
 
 The store lives in --data-dir, else in $FINALES_DATA_DIR, else in
@@ -62,7 +78,8 @@ KEY_DATABASE_DUMP_ENDPOINT_ACCESS opens the database dump endpoint.
 ";
 
 /// Options that are switches; every other `--option` takes a value.
-const SWITCHES: [&str; 8] = ["yes", "no-fsync", "access-log", "with-courier", "help", "version", "all", "no-units"];
+const SWITCHES: [&str; 9] =
+    ["yes", "no-fsync", "access-log", "with-courier", "help", "version", "all", "no-units", "trusted-proxy"];
 
 #[derive(Debug)]
 pub struct Args {
@@ -328,6 +345,10 @@ pub fn server_config(args: &Args, data_dir: Option<PathBuf>) -> Result<Config, S
             .ok_or_else(|| format!("--result-validation: use strict, warn or off, not {text}"))?,
         None => ResultValidation::Strict,
     };
+    let token_minutes = args.number::<i64>("token-minutes", Config::default().token_minutes)?;
+    if !(1..=525_600).contains(&token_minutes) {
+        return Err(format!("--token-minutes: use 1 to 525600 (a year), not {token_minutes}"));
+    }
     Ok(Config {
         data_dir,
         result_validation,
@@ -336,26 +357,80 @@ pub fn server_config(args: &Args, data_dir: Option<PathBuf>) -> Result<Config, S
         dump_key: std::env::var("KEY_DATABASE_DUMP_ENDPOINT_ACCESS").ok().filter(|k| !k.is_empty()),
         access_log: args.switch("access-log"),
         max_file_bytes: args.number::<u64>("max-file-gib", 64)?.max(1).saturating_mul(1 << 30),
+        token_minutes,
+        trusted_proxy: args.switch("trusted-proxy"),
+        // limits: wired after merge
         ..Config::default()
     })
+}
+
+/// The options `server start` and `demo` share (see [`server_config`]).
+const SERVER_OPTIONS: [&str; 9] = [
+    "ip",
+    "port",
+    "result-validation",
+    "ui-dir",
+    "no-fsync",
+    "access-log",
+    "max-file-gib",
+    "token-minutes",
+    "trusted-proxy",
+    // limits: wired after merge
+];
+
+/// Where the server listens unless told otherwise: on this computer only.
+/// (FINALES2 listens on every interface; over plain HTTP that hands
+/// passwords and tokens to the network.)
+pub const DEFAULT_IP: &str = "127.0.0.1";
+
+/// The address to listen on: `--ip`, else [`DEFAULT_IP`].
+pub fn listen_ip(args: &Args) -> &str {
+    args.value("ip").unwrap_or(DEFAULT_IP)
 }
 
 pub fn bind(ip: &str, port: u16) -> Result<TcpListener, String> {
     TcpListener::bind((ip, port)).map_err(|e| format!("cannot listen on {ip}:{port}: {e}"))
 }
 
-/// The address to print for a listener: a wildcard address is shown as
-/// localhost, which is where the operator will open it.
+/// The address to print for a listener: the one it really listens on.
 pub fn shown_address(listener: &TcpListener) -> String {
     match listener.local_addr() {
-        Ok(address) if address.ip().is_unspecified() => format!("http://localhost:{}", address.port()),
-        Ok(address) => format!("http://{address}"),
+        Ok(address) => shown(&address),
         Err(_) => "http://localhost".to_string(),
     }
 }
 
+fn shown(address: &SocketAddr) -> String {
+    if address.ip().is_unspecified() {
+        format!("http://{address} (every network interface of this computer)")
+    } else {
+        format!("http://{address}")
+    }
+}
+
+/// What to tell the operator when other computers can reach the server.
+fn exposure_warning(address: &SocketAddr) -> Option<String> {
+    if address.ip().is_loopback() {
+        return None;
+    }
+    Some(format!(
+        "Warning: listening on {address}, which other computers can reach, over plain HTTP.\n\
+         Warning: passwords and sign-in tokens travel unencrypted unless a TLS proxy is in front (docs/clients.md)."
+    ))
+}
+
+fn warn_if_exposed(listener: &TcpListener) -> bool {
+    match listener.local_addr().ok().as_ref().and_then(exposure_warning) {
+        Some(warning) => {
+            eprintln!("{warning}");
+            true
+        }
+        None => false,
+    }
+}
+
 fn server_start(args: &Args) -> Result<(), String> {
-    args.only(&["ip", "port", "result-validation", "ui-dir", "no-fsync", "access-log", "max-file-gib"])?;
+    args.only(&SERVER_OPTIONS)?;
     let app = App::open(server_config(args, Some(data_dir(args)))?)?;
     {
         let db = app.lock();
@@ -363,7 +438,8 @@ fn server_start(args: &Args) -> Result<(), String> {
             eprintln!("There are no users yet. Stop the server and run: finales db add user <name> --usergroup admin");
         }
     }
-    let listener = bind(args.value("ip").unwrap_or("0.0.0.0"), args.number("port", 13371)?)?;
+    let listener = bind(listen_ip(args), args.number("port", 13371)?)?;
+    warn_if_exposed(&listener);
     app.spawn_timer_thread();
     println!("finales-rs is serving {} (data in {})", shown_address(&listener), data_dir(args).display());
     http::serve(listener, app, Limits::default()).map_err(|e| format!("the server stopped: {e}"))
@@ -506,18 +582,9 @@ fn tenant_simulate(args: &Args) -> Result<(), String> {
 }
 
 fn run_demo(args: &Args) -> Result<(), String> {
-    args.only(&[
-        "ip",
-        "port",
-        "password",
-        "delay-ms",
-        "with-courier",
-        "result-validation",
-        "ui-dir",
-        "no-fsync",
-        "access-log",
-        "max-file-gib",
-    ])?;
+    let mut known = SERVER_OPTIONS.to_vec();
+    known.extend(["password", "delay-ms", "with-courier"]);
+    args.only(&known)?;
     // In memory unless a data directory was asked for explicitly.
     let persistent = args.value("data-dir").map(PathBuf::from);
     let app = App::open(server_config(args, persistent.clone())?)?;
@@ -526,7 +593,12 @@ fn run_demo(args: &Args) -> Result<(), String> {
         Some(password) => password.to_string(),
         None => hex_encode(&random_bytes(6)),
     };
-    let listener = bind(args.value("ip").unwrap_or("127.0.0.1"), args.number("port", 13371)?)?;
+    let listener = bind(listen_ip(args), args.number("port", 13371)?)?;
+    if warn_if_exposed(&listener) {
+        eprintln!(
+            "Warning: all demo accounts, the administrator included, share one password, printed below. Do not put real data here."
+        );
+    }
     let address = shown_address(&listener);
     let url = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
     app.spawn_timer_thread();
@@ -627,6 +699,41 @@ mod tests {
         assert_eq!(args.number("delay-ms", 1500u64).unwrap(), 1500);
         assert!(parse("server start --port").unwrap_err().contains("needs a value"));
         assert!(parse("server start --port x").unwrap().number("port", 1u16).is_err());
+    }
+
+    #[test]
+    fn the_server_listens_on_this_computer_only_unless_told_otherwise() {
+        assert_eq!(listen_ip(&parse("server start").unwrap()), "127.0.0.1");
+        assert_eq!(listen_ip(&parse("demo --port 1").unwrap()), "127.0.0.1");
+        assert_eq!(listen_ip(&parse("server start --ip 0.0.0.0").unwrap()), "0.0.0.0");
+
+        let address = |text: &str| text.parse::<SocketAddr>().unwrap();
+        assert_eq!(exposure_warning(&address("127.0.0.1:13371")), None);
+        assert_eq!(exposure_warning(&address("[::1]:13371")), None);
+        for open in ["0.0.0.0:13371", "192.168.1.20:13371", "[::]:13371"] {
+            let warning = exposure_warning(&address(open)).expect("a warning");
+            assert_eq!(warning.lines().count(), 2, "{warning}");
+            assert!(warning.contains(open) && warning.contains("unencrypted") && warning.contains("TLS proxy"));
+        }
+        // The address printed is the real one, not "localhost".
+        assert_eq!(shown(&address("127.0.0.1:13371")), "http://127.0.0.1:13371");
+        assert!(shown(&address("0.0.0.0:13371")).starts_with("http://0.0.0.0:13371 "));
+        let listener = bind(listen_ip(&parse("server start").unwrap()), 0).unwrap();
+        assert!(listener.local_addr().unwrap().ip().is_loopback());
+        assert!(!warn_if_exposed(&listener));
+    }
+
+    #[test]
+    fn sessions_and_proxy_options() {
+        let config = |line: &str| server_config(&parse(line).unwrap(), None);
+        let default = config("server start").unwrap();
+        assert_eq!((default.token_minutes, default.trusted_proxy), (1440, false));
+        let set = config("server start --token-minutes 30 --trusted-proxy").unwrap();
+        assert_eq!((set.token_minutes, set.trusted_proxy), (30, true));
+        assert!(config("demo --token-minutes 0").unwrap_err().contains("--token-minutes"));
+        assert!(config("demo --token-minutes soon").is_err());
+        // Both commands know the options.
+        assert!(parse("server start --token-minutes 30 --trusted-proxy").unwrap().only(&SERVER_OPTIONS).is_ok());
     }
 
     #[test]

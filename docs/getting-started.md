@@ -58,18 +58,42 @@ The HTTP API is listed at `/docs` on a running server.
 finales db init
 finales db add user <name> --usergroup admin
 finales db add builtin-capabilities
-finales server start --ip 0.0.0.0 --port 13371
+finales server start --port 13371
 ```
 
+`db add user` asks for the password: at least 8 characters, 10 for an
+administrator, not the username and not one of the usual first guesses.
+
+The server listens on `127.0.0.1`, that is, for this computer only, and
+speaks plain HTTP. To serve other computers, put a reverse proxy in
+front that holds a certificate and forwards to it. With
+[Caddy](https://caddyserver.com) that is:
+
+```
+finales.example.org {
+    header Strict-Transport-Security "max-age=31536000"
+    reverse_proxy 127.0.0.1:13371
+}
+```
+
+and `finales server start --trusted-proxy`, so that failed sign-ins are
+counted per client rather than per proxy.
+[The interface as an app](clients.md) has more on this, on what
+`--ip 0.0.0.0` without a proxy means, and on running the server as a
+container or a service.
+
 The store lives in `--data-dir`, `$FINALES_DATA_DIR` or `./finales-data`.
-The server speaks plain HTTP; put a reverse proxy in front for TLS
-([The interface as an app](clients.md)). `finales --help` lists every command.
+It holds the password hashes and the key that signs sign-in tokens; keep
+it, and backups of it, readable by the server's account only.
+`finales --help` lists every command.
 
 ## What to know before relying on it
 
 * It uses no third-party crates. The HTTP server, JSON Schema validator,
   password hashing, tokens and store are its own, tested but not audited.
 * There is no TLS in the server; use a reverse proxy.
+* Every account can read all requests and results. Accounts are for
+  colleagues, not for the public; see `SECURITY.md` in the repository.
 * It is not Camunda. It reads and writes BPMN 2.0 with Zeebe extension
   elements and form-js forms, with its own engine, modeler and form
   renderer. Unsupported BPMN elements are listed in the README.

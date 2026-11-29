@@ -5,3 +5,5 @@ finales-data
 docs/_build
 **/__pycache__
 **/.DS_Store
+.claude
+packaging/admin-password.txt

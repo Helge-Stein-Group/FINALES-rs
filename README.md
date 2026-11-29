@@ -102,9 +102,9 @@ They are plausible in magnitude and trend, and they are not measurements.
 As a container (Docker or Podman; see `docs/clients.md`):
 
 ```
-docker run -d -p 13371:13371 -v finales-data:/data \
-    -e FINALES_ADMIN_PASSWORD=<at least 8 characters> \
-    ghcr.io/helge-stein-group/finales-rs:latest
+docker run -d -p 127.0.0.1:13371:13371 -v finales-data:/data \
+    -e FINALES_ADMIN_PASSWORD=<at least 10 characters> \
+    ghcr.io/helge-stein-group/finales-rs:0.1
 ```
 
 Or with the binary:
@@ -114,15 +114,16 @@ finales db init
 finales db add user <name> --usergroup admin
 finales db add builtin-capabilities          # or: db add capability --input-filepath <file>
 finales db add tenant --input-filepath <file>
-finales server start [--ip 0.0.0.0] [--port 13371]
+finales server start [--ip 127.0.0.1] [--port 13371]
 finales export nomad --all --out upload.zip  # with the server stopped
 ```
 
 The `db`, `server` and `devtest` commands and their options are those of
 FINALES2. The store lives in `--data-dir`, `$FINALES_DATA_DIR` or
-`./finales-data`. The server speaks plain HTTP; put a reverse proxy in front
-for TLS (`docs/clients.md` has an example). `finales --help` lists
-everything, and `/docs` on a running server the HTTP API.
+`./finales-data`. The server listens on this computer only and speaks plain
+HTTP; to serve others, put a reverse proxy in front for TLS
+(`docs/clients.md` has examples). `finales --help` lists everything, and
+`/docs` on a running server the HTTP API.
 
 Existing FINALES2 tenants connect unchanged: the routes, bodies and answers
 are the same (`docs/finales2-parity.md` lists the deliberate differences).
@@ -161,6 +162,30 @@ The tutorials' programs are in `examples/tutorials/`.
 | `examples/` | Example processes and forms; `examples/tenants/` the PerQueue and eLabFTW bridges |
 | `packaging/` | Service definitions for running the server |
 | `docs/` | Tutorials, guides, reference, and the Sphinx configuration |
+
+## Security
+
+What the server protects, and what it leaves to you:
+
+* **Sign-in.** Reading or changing data needs a token (the interface's
+  own files, its branding and the health check do not). Passwords are stored as salted PBKDF2 hashes, failed
+  sign-ins are throttled, and a password change or *Sign out* withdraws
+  the tokens issued before.
+* **Not the connection.** The server speaks plain HTTP: passwords, tokens
+  and data are readable on the network unless a reverse proxy with TLS is
+  in front. That is why it listens on `127.0.0.1` unless told otherwise.
+  `docs/clients.md` shows the proxy.
+* **Not colleagues from each other.** Every account can read all requests
+  and results, as in FINALES2. Give accounts to people and instruments
+  you would show that data to.
+* **The data directory is the server.** It holds the password hashes and
+  the key that signs tokens; so does every backup of it.
+* **Hand-written network code.** The HTTP server and the parsers are
+  built on the standard library alone (see below) and have had far less
+  scrutiny than the usual crates. Do not expose the server to the
+  internet directly.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## What it does not do
 

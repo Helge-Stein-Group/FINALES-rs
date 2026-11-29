@@ -1,21 +1,76 @@
 # finales-rs with Docker Compose or Podman Compose.
 #
-#   FINALES_ADMIN_PASSWORD=<at least 8 characters> docker compose -f packaging/compose.yaml up -d
+#   printf '%s\n' '<at least 10 characters>' > packaging/admin-password.txt
+#   docker compose -f packaging/compose.yaml up -d
 #
-# The server speaks plain HTTP on port 13371. Put a reverse proxy in front
-# for TLS; see docs/clients.md and docs/transport.md.
+# The password file is read once, on the first start with an empty
+# volume, to create the administrator. The container's account (uid
+# 10001) must be able to read it, so keep it in a directory that others
+# cannot enter. After the first start, empty the file but leave it in
+# place (Compose wants it to exist); it is not read again.
+#
+# The server speaks plain HTTP. As written here it is reachable from this
+# computer only (127.0.0.1:13371). For other computers, do not publish the
+# port more widely: enable the proxy at the end of this file, which
+# terminates TLS, or use the one your institute runs (docs/clients.md).
 services:
   finales:
+    # `latest` follows the main branch. For a server that people depend
+    # on, name a released version instead, e.g. finales-rs:0.1 or
+    # finales-rs:0.1.0 (the tags are listed in docs/clients.md), and move
+    # to a newer one deliberately.
     image: ghcr.io/helge-stein-group/finales-rs:latest
     restart: unless-stopped
     ports:
-      - "13371:13371"
+      - "127.0.0.1:13371:13371"
     environment:
       # Used once, on the first start with an empty volume.
       FINALES_ADMIN_USER: admin
-      FINALES_ADMIN_PASSWORD: ${FINALES_ADMIN_PASSWORD:?set FINALES_ADMIN_PASSWORD}
+      FINALES_ADMIN_PASSWORD_FILE: /run/secrets/finales_admin_password
+    secrets:
+      - finales_admin_password
     volumes:
       - finales-data:/data
+    # The server writes to its data volume and nowhere else.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Behind the proxy below, add `--trusted-proxy` so that failed sign-ins
+    # are counted per client and not per proxy:
+    # command: ["server", "start", "--ip", "0.0.0.0", "--port", "13371", "--trusted-proxy"]
+
+  # A proxy that terminates TLS. Uncomment it together with `caddy-data`
+  # under `volumes`, put your host name into packaging/Caddyfile:
+  #
+  #   finales.example.org {
+  #       header Strict-Transport-Security "max-age=31536000"
+  #       reverse_proxy finales:13371
+  #   }
+  #
+  # and remove the `ports` entry of the service above (the proxy reaches
+  # it over the Compose network). Caddy obtains the certificate itself if
+  # the host is reachable from the internet; otherwise see
+  # https://caddyserver.com/docs/automatic-https for certificates of your
+  # own.
+  #
+  # caddy:
+  #   image: caddy:2
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - caddy-data:/data
+  #   depends_on:
+  #     - finales
+
+secrets:
+  finales_admin_password:
+    file: ./admin-password.txt
 
 volumes:
   finales-data:
+  # caddy-data:

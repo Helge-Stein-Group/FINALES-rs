@@ -11,6 +11,10 @@ Usage: finales [--data-dir <dir>] <command>
 Database (stop the server first; it holds the store while it runs)
   db init
   db add user <username> [--password <password>] [--usergroup <group>]...
+      Without --password the password is asked for (or read from standard
+      input when that is not a terminal). A password on the command line
+      is visible to other local users. At least 8 characters, 10 for the
+      group "admin"; not the username, not a common password.
   db add capability --input-filepath <file.json>
   db add tenant --input-filepath <file.json>
   db add builtin-capabilities
@@ -20,10 +24,18 @@ Database (stop the server first; it holds the store while it runs)
   db get tenant-uuid [--input-name <name>]
 
 Server
-  server start [--ip 0.0.0.0] [--port 13371]
+  server start [--ip 127.0.0.1] [--port 13371]
                [--result-validation strict|warn|off] [--ui-dir <dir>]
                [--no-fsync] [--access-log] [--max-file-gib 64]
+               [--token-minutes 1440] [--trusted-proxy]
+      --ip: the address to listen on; by default this computer only.
+          The server speaks plain HTTP: to serve other computers, put a
+          reverse proxy with TLS in front (docs/clients.md) rather than
+          listening on 0.0.0.0.
       --max-file-gib: the largest file an upload in parts may grow to.
+      --token-minutes: how long a sign-in lasts.
+      --trusted-proxy: a reverse proxy in front sets X-Forwarded-For;
+          failed sign-ins are then counted per address it reports.
 
 Archiving (stop the server first)
   export nomad --out <file.zip> [--instance <key>]... [--request <uuid>]...
@@ -34,11 +46,15 @@ Archiving (stop the server first)
 
 Trying it out
   demo [--ip 127.0.0.1] [--port 13371] [--password <password>] [--delay-ms 1500]
+       [--token-minutes 1440] [--trusted-proxy]
       A server with example processes, forms, people and simulated lab
       tenants. Keeps everything in memory unless --data-dir is given.
+      All demo accounts share one password (made up and printed unless
+      given; at least 10 characters): not for other computers to reach.
   tenant simulate --url <http://host:port> --username <administrator>
                   [--password <password>] [--with-courier] [--delay-ms 1500]
-      Simulated lab tenants for a running finales-rs server.
+      Simulated lab tenants for a running finales-rs server. Without
+      --password the password is asked for.
   devtest populate-db
 
 The store lives in --data-dir, else in $FINALES_DATA_DIR, else in

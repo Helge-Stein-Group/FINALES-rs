@@ -14,6 +14,18 @@ Before the first start, write a long random line into
 would otherwise make one up, and on Windows it has no direct access to the
 system's random generator (see `docs/clients.md`).
 
+The data directory holds the password hashes and `secret.key`, the key
+that signs sign-in tokens. Restrict it to the account the server runs
+under (and administrators) before the first start; by default
+`C:\ProgramData` lets every local user read what is created in it:
+
+```
+icacls C:\ProgramData\finales /inheritance:r /grant:r "<service account>:(OI)(CI)F" "Administrators:(OI)(CI)F" "SYSTEM:(OI)(CI)F"
+```
+
+Run the server under an account of its own without administrator rights,
+not as `SYSTEM`.
+
 `finales.exe` is a console program, not a Windows service. To keep it
 running, start it from Task Scheduler ("At startup", "Run whether user is
 logged on or not", restart on failure) or wrap it with a service wrapper

@@ -34,10 +34,23 @@ json_struct! {
         pub active: bool = true,
         pub created_at: String,
         pub updated_at: String,
+        /// Tokens issued before this time (seconds) are refused.
+        pub tokens_valid_from: i64 = 0,
+        /// Counts "sign out everywhere", password changes and
+        /// deactivations. A token carries the number it was issued under
+        /// and is refused once the account has moved on; unlike the time
+        /// above this also tells apart what happens within one second.
+        pub token_generation: u64 = 0,
     }
 }
 
 impl User {
+    /// Makes every token issued to this user so far invalid.
+    pub fn revoke_tokens(&mut self, now_secs: i64) {
+        self.tokens_valid_from = self.tokens_valid_from.max(now_secs);
+        self.token_generation += 1;
+    }
+
     pub fn is_admin(&self) -> bool {
         self.usergroups.iter().any(|g| g == "admin")
     }

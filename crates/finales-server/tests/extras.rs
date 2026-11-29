@@ -261,9 +261,9 @@ fn attachments_are_served_inertly() {
         stream.read_to_string(&mut answer).unwrap();
         answer.to_ascii_lowercase()
     };
-    let token = Client::new(&server.url, "ada", "password-of-ada")
+    let token = Client::new(&server.url, "ada", PASSWORD)
         .unwrap()
-        .post("/user_management/authenticate", &obj! { "username" => "ada", "password" => "password-of-ada" })
+        .post("/user_management/authenticate", &obj! { "username" => "ada", "password" => PASSWORD })
         .unwrap();
     let answer = raw(
         &format!("/api/v1/attachments/{}/content", page.str_at("id").unwrap()),

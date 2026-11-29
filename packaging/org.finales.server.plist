@@ -1,23 +1,55 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  launchd job for the finales-rs server on macOS. Set it up like this
-  (shown with single hyphens because an XML comment cannot hold two in a
-  row; type two before data-dir and usergroup):
+  launchd job for the finales-rs server on macOS. It runs as the
+  unprivileged account _finales, not as root. Set it up like this (shown
+  with single hyphens because an XML comment cannot hold two in a row;
+  type two before data-dir and usergroup):
 
     sudo install -m 755 finales /usr/local/bin/finales
-    sudo mkdir -p /usr/local/var/finales
-    sudo finales -data-dir /usr/local/var/finales db init
-    sudo finales -data-dir /usr/local/var/finales db add user NAME -usergroup admin
-    sudo cp packaging/org.finales.server.plist /Library/LaunchDaemons/
-    sudo launchctl load /Library/LaunchDaemons/org.finales.server.plist
 
-  Not tried: this file was written on Linux.
+  An account and a group of its own, hidden from the login window (pick an
+  id below 500 that `dscl . -list /Users UniqueID` does not show yet):
+
+    sudo dscl . -create /Groups/_finales
+    sudo dscl . -create /Groups/_finales PrimaryGroupID 413
+    sudo dscl . -create /Users/_finales
+    sudo dscl . -create /Users/_finales UniqueID 413
+    sudo dscl . -create /Users/_finales PrimaryGroupID 413
+    sudo dscl . -create /Users/_finales UserShell /usr/bin/false
+    sudo dscl . -create /Users/_finales NFSHomeDirectory /var/empty
+    sudo dscl . -create /Users/_finales IsHidden 1
+
+  The data directory, owned by that account and closed to everyone else
+  (it holds the password hashes and secret.key, the key that signs
+  sign-in tokens):
+
+    sudo install -d -m 700 -o _finales -g _finales /usr/local/var/finales
+    sudo -u _finales finales -data-dir /usr/local/var/finales db init
+    sudo -u _finales finales -data-dir /usr/local/var/finales db add user NAME -usergroup admin
+
+  Then the job itself:
+
+    sudo install -m 644 -o root -g wheel packaging/org.finales.server.plist /Library/LaunchDaemons/
+    sudo launchctl bootstrap system /Library/LaunchDaemons/org.finales.server.plist
+
+  The server listens on 127.0.0.1 only and speaks plain HTTP; put a
+  reverse proxy with TLS in front (docs/clients.md).
+
+  Not tried: these steps were written from the documentation of launchd
+  and dscl, not run.
 -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
   <string>org.finales.server</string>
+  <key>UserName</key>
+  <string>_finales</string>
+  <key>GroupName</key>
+  <string>_finales</string>
+  <!-- Files the server creates are for its account only. -->
+  <key>Umask</key>
+  <integer>63</integer>
   <key>ProgramArguments</key>
   <array>
     <string>/usr/local/bin/finales</string>

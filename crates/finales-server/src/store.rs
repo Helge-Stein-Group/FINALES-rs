@@ -552,6 +552,8 @@ mod tests {
             active: true,
             created_at: "t".into(),
             updated_at: "t".into(),
+            tokens_valid_from: 0,
+            token_generation: 0,
         }
     }
 

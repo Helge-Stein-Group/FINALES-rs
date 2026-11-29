@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 /docs/_build
 /docs/reference/http-api.md
+/packaging/admin-password.txt

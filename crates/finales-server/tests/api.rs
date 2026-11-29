@@ -268,7 +268,7 @@ fn accounts_tenants_and_administration_are_guarded() {
         status_of(ada.post("/api/v1/me/password", &obj! { "current" => "wrong", "new" => "a-new-password" })),
         403
     );
-    ada.post("/api/v1/me/password", &obj! { "current" => "password-of-ada", "new" => "a-new-password" }).unwrap();
+    ada.post("/api/v1/me/password", &obj! { "current" => PASSWORD, "new" => "a-new-password" }).unwrap();
     assert!(Client::new(&server.url, "ada", "a-new-password").unwrap().get("/test", &[]).is_ok());
     let guesser =
         |attempt: usize| Client::new(&server.url, "lena", &format!("guess-{attempt}")).unwrap().get("/test", &[]);
@@ -760,7 +760,7 @@ fn the_store_survives_a_restart() {
         }
     }
     let reopened = TestServer::start(Config { data_dir: Some(copy.clone()), ..config() });
-    let admin = Client::new(&reopened.url, "admin", "password-of-admin").unwrap();
+    let admin = Client::new(&reopened.url, "admin", PASSWORD).unwrap();
     let instance = admin.get(&format!("/api/v1/instances/{key}"), &[]).unwrap();
     assert_eq!((instance["state"].as_str(), instance["variables"]["price"].as_f64()), (Some("active"), Some(375.0)));
     let task = admin.get("/api/v1/tasks", &[("view", "open")]).unwrap()["items"][0].str_at("key").unwrap().to_string();

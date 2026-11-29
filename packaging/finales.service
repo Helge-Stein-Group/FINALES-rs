@@ -1,14 +1,27 @@
 # systemd unit for the finales-rs server.
 #
 #   sudo install -m 755 finales /usr/local/bin/finales
-#   sudo useradd --system --home /var/lib/finales --create-home finales
+#   sudo useradd --system --home-dir /var/lib/finales --shell /usr/sbin/nologin finales
+#   sudo install -d -m 700 -o finales -g finales /var/lib/finales
 #   sudo -u finales finales --data-dir /var/lib/finales db init
 #   sudo -u finales finales --data-dir /var/lib/finales db add user <name> --usergroup admin
 #   sudo install -m 644 packaging/finales.service /etc/systemd/system/
 #   sudo systemctl enable --now finales
 #
-# It listens on 127.0.0.1 only; put a reverse proxy with TLS in front
-# (docs/clients.md).
+# (`db add user` asks for the password; do not put it on the command line.)
+#
+# The data directory is /var/lib/finales (StateDirectory below). It holds
+# the store with all password hashes and `secret.key`, the key that signs
+# sign-in tokens: it is kept readable by the service account only, and a
+# backup of it deserves the same care.
+#
+# The server listens on 127.0.0.1 only and speaks plain HTTP; put a reverse
+# proxy with TLS in front (docs/clients.md) and add --trusted-proxy to
+# ExecStart then.
+#
+# The sandboxing options need systemd 247 or newer. They were checked
+# against the documentation, not on a running system: after installing,
+# look at `systemctl status finales` and `systemd-analyze security finales`.
 
 [Unit]
 Description=finales-rs: FINALES broker with a BPMN process engine
@@ -17,16 +30,45 @@ After=network.target
 [Service]
 User=finales
 Group=finales
+# /var/lib/finales, created if missing and owned by the service account.
+StateDirectory=finales
+StateDirectoryMode=0700
+# Files the server creates are for its account only.
+UMask=0077
 Environment=FINALES_DATA_DIR=/var/lib/finales
 ExecStart=/usr/local/bin/finales server start --ip 127.0.0.1 --port 13371
 Restart=on-failure
 RestartSec=2
-# The server needs its data directory and nothing else.
+
+# The server needs its data directory, the network and nothing else.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/lib/finales
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+# No capabilities at all (the port is above 1024).
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+
+# Limits. One connection takes one file descriptor.
+LimitNOFILE=4096
+# Uncomment and size for the machine; the server is stopped and restarted
+# when it would use more.
+#MemoryMax=2G
 
 [Install]
 WantedBy=multi-user.target

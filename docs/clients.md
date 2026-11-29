@@ -11,15 +11,36 @@ server.
 Browsers install a site as an app, and let a page record from the
 microphone, only when the site is served over **HTTPS** (or from
 `localhost`). finales-rs speaks plain HTTP, so put it behind a reverse
-proxy that holds the certificate. With Caddy that is two lines:
+proxy that holds the certificate. With Caddy that is three lines:
 
 ```
 finales.example.org {
+    header Strict-Transport-Security "max-age=31536000"
     reverse_proxy 127.0.0.1:13371
 }
 ```
 
-Anything that forwards HTTP works (nginx, Apache, Traefik, an institute's
+The same with nginx (inside a `server` block that listens on 443 with
+your certificate):
+
+```
+add_header Strict-Transport-Security "max-age=31536000" always;
+location / {
+    proxy_pass http://127.0.0.1:13371;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+}
+```
+
+The `Strict-Transport-Security` line tells browsers never to fall back to
+plain HTTP for this name. Start the server with `--trusted-proxy` behind
+such a proxy: failed sign-ins are then counted per client address, as the
+proxy reports it, instead of all under the proxy's own. Use that option
+only when every request really comes through the proxy (the default, with
+the server listening on `127.0.0.1`).
+
+Anything that forwards HTTP works (Apache, Traefik, an institute's
 gateway). A request body is up to 32 MB (larger files are sent in parts of
 8 MB, see [Fast and large data](transport.md)), and clients hold one request open for up to
 55 seconds at a time to learn of changes, so allow both and turn off
@@ -56,11 +77,32 @@ An installed app
 
 ### On a lab network without HTTPS
 
+It works, and it is not private. Over plain HTTP every password, every
+sign-in token and all data cross the network readable by anyone who can
+listen on it or sit in between: another computer on the same switch or
+wireless network, a misconfigured or compromised device. A token read
+this way gives its reader the account until it expires or its owner
+signs out. "Only our lab network" is a reason to accept that for a trial
+with accounts and data nobody would miss, not for instruments, results
+or passwords that are used anywhere else.
+
+The server therefore listens on its own computer only unless told
+otherwise, and says so when it is told otherwise:
+
+```
+finales server start --ip 0.0.0.0      # every interface, with a warning
+```
+
+The better answer on a lab network is the same proxy as above. Without a
+public name, Caddy issues certificates from an authority of its own
+(`tls internal` in the site block) which the lab's computers are told to
+trust once; an institute's own certificate authority does the same.
+
 A window of its own without installing: start Chrome or Edge with the
 address as an app, and make that a shortcut.
 
 ```
-chrome --app=http://labserver:13371
+chrome --app=https://labserver
 ```
 
 ## Capture: photos, voice memos, notes
@@ -121,9 +163,9 @@ line. It can run as a container or as a service.
 An image for linux/amd64 and linux/arm64 is published with every change:
 
 ```
-docker run -d --name finales -p 13371:13371 -v finales-data:/data \
-    -e FINALES_ADMIN_PASSWORD=<at least 8 characters> \
-    ghcr.io/helge-stein-group/finales-rs:latest
+docker run -d --name finales -p 127.0.0.1:13371:13371 -v finales-data:/data \
+    -e FINALES_ADMIN_PASSWORD=<at least 10 characters> \
+    ghcr.io/helge-stein-group/finales-rs:0.1
 ```
 
 `podman` takes the same arguments. On the first start with an empty
@@ -132,13 +174,29 @@ default `admin`) with that password and registers the capabilities of
 FINALES2_schemas; later starts leave the data alone. Everything is kept
 in the volume at `/data`. The server runs as an unprivileged user.
 
+`-p 127.0.0.1:13371:13371` makes the server reachable from the same
+computer only, which is where the reverse proxy runs. `-p 13371:13371`
+would offer plain HTTP to the whole network; see above for what that
+means.
+
+A password in `-e` stays visible in `docker inspect`. To avoid that, put
+it into a file and name the file instead: mount it and set
+`FINALES_ADMIN_PASSWORD_FILE=/path/in/the/container`, or use a Compose
+secret as `packaging/compose.yaml` does. Either way the password is used
+once and is not passed on to the server.
+
+Name a version (`:0.1`, `:0.1.0`) rather than `:latest` for a server
+that people depend on, and move to a newer one deliberately. Images are
+signed; `.github/workflows/container.yml` says how to check one.
+
 | Tag | What it is |
 |---|---|
 | `latest` | the newest commit on `main` |
 | `0.1.0`, `0.1` | a tagged version, once one is tagged |
 | `sha-<commit>` | one particular commit |
 
-`packaging/compose.yaml` is the same as a Compose file.
+`packaging/compose.yaml` is the same as a Compose file, with a read-only
+root file system, no capabilities, and a proxy for TLS to switch on.
 
 The command line is in the image: whatever follows the image name is
 passed to `finales`. Commands that open the store themselves (`db …`,
@@ -146,7 +204,7 @@ passed to `finales`. Commands that open the store themselves (`db …`,
 
 ```
 docker stop finales
-docker run --rm -v finales-data:/data ghcr.io/helge-stein-group/finales-rs:latest db add user lena --usergroup lab
+docker run --rm -it -v finales-data:/data ghcr.io/helge-stein-group/finales-rs:0.1 db add user lena --usergroup lab
 docker start finales
 ```
 
@@ -174,3 +232,11 @@ run here. Two things to know for the others:
 * The data directory holds everything: `snapshot.json`, `journal.jsonl`,
   `secret.key` and `blobs/`. Back it up as a whole, with the server
   stopped or from a file system snapshot.
+* `secret.key` signs the sign-in tokens, and the store holds the password
+  hashes: whoever can read the data directory or a backup of it can sign
+  in as anyone. Keep both readable by the server's account only (the
+  server creates the key that way and tightens it when it finds it
+  open). To replace the key, stop the server, delete `secret.key` and
+  start again: a new one is made and everyone signs in anew. The server
+  refuses to start with a key it cannot read or that is too short rather
+  than replacing it.

@@ -57,8 +57,10 @@ and `GET /docs` answers, because existing clients rely on each of these.
    has no such API; its command line does these, and so does this one.
 9. **`GET /test` omits the password hash** that FINALES2 returns with the
    user.
-10. **Sign-in is rate limited.** After five wrong passwords for an account,
-    further attempts are refused for a growing interval (HTTP 429).
+10. **Sign-in is rate limited.** After five wrong passwords for an account
+    from one address, further attempts from that address are refused for a
+    growing interval (HTTP 429); many failures from many addresses hold up
+    new clients of that account for a minute.
 11. **Ids of requests and results are UUID version 7** (time-ordered).
     Tenants and capabilities keep version 4. All are valid UUIDs.
 12. **Timestamps carry `+00:00`** and microseconds; FINALES2 writes naive
@@ -88,6 +90,18 @@ and `GET /docs` answers, because existing clients rely on each of these.
     tenants whose requests people answer in the web interface, with a form
     or with a process of the tenant's own. To other tenants they are
     tenants like any other.
+19. **The server listens on `127.0.0.1` unless told otherwise.** FINALES2
+    listens on every interface (`--ip 0.0.0.0` is its default). Over plain
+    HTTP that shows passwords and tokens to the network, so here it has to
+    be asked for, and is answered with a warning.
+20. **Tokens can be withdrawn.** A password change, a reset or the
+    disabling of an account by an administrator, and
+    `POST /api/v1/me/logout` end the tokens issued before. A tenant that
+    signs in before every call, as the reference tenant does, notices
+    nothing.
+21. **Passwords have rules.** At least 8 characters (10 for
+    administrators), not the username, not one of the usual first guesses.
+    FINALES2 accepts any password.
 
 ## The reference tenant
 

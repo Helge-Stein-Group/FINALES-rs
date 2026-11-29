@@ -78,15 +78,18 @@ fn dispatch(app: &App, req: &HttpRequest) -> Reply {
 
 fn current_user(app: &App, req: &HttpRequest) -> Result<User, ApiError> {
     let token = req.bearer_token().ok_or_else(|| ApiError::unauthorized("Not authenticated"))?;
-    let username = app
-        .auth
-        .verify_token(token, Timestamp::now())
-        .ok_or_else(|| ApiError::unauthorized("Authentication failed. The token is invalid or has expired."))?;
+    let refused = || ApiError::unauthorized("Authentication failed. The token is invalid or has expired.");
+    let claims = app.auth.verify_token(token, Timestamp::now()).ok_or_else(refused)?;
     let db = app.lock();
     let mut user =
-        db.users.get(&username).filter(|u| u.active).cloned().ok_or_else(|| {
+        db.users.get(&claims.username).filter(|u| u.active).cloned().ok_or_else(|| {
             ApiError::unauthorized("Authentication failed. The account no longer exists or is disabled.")
         })?;
+    // Withdrawn since it was issued: by a password change, by signing out
+    // everywhere or because the account was disabled in between.
+    if claims.generation != user.token_generation || claims.issued_at < user.tokens_valid_from {
+        return Err(refused());
+    }
     // While someone is a member of a tenant they belong to its group,
     // which is what the tasks of that tenant's workflows are offered to.
     let groups: Vec<String> =
@@ -171,17 +174,50 @@ fn authenticate(app: &App, req: &HttpRequest) -> Reply {
     let (Some(username), Some(password)) = (field("username"), field("password")) else {
         return Err(ApiError::invalid(&["body"], "username and password are required"));
     };
-    let stored = app.lock().users.get(username).filter(|u| u.active).map(|u| u.password_hash.clone());
-    match app.auth.sign_in(username, password, stored.as_deref()) {
-        SignIn::Ok => {
-            ok(obj! { "access_token" => app.auth.issue_token(username, Timestamp::now()), "token_type" => "bearer" })
-        }
+    // The generation is read together with the hash: a token for a
+    // password that is replaced while this runs is withdrawn at birth.
+    let stored =
+        app.lock().users.get(username).filter(|u| u.active).map(|u| (u.password_hash.clone(), u.token_generation));
+    let (hash, generation) = match &stored {
+        Some((hash, generation)) => (Some(hash.as_str()), *generation),
+        None => (None, 0),
+    };
+    match app.auth.sign_in(username, password, hash, &client_address(app, req)) {
+        SignIn::Ok => ok(obj! {
+            "access_token" => app.auth.issue_token(username, generation, Timestamp::now()),
+            "token_type" => "bearer",
+        }),
         SignIn::Wrong => Err(ApiError::unauthorized("Authentication failed. Wrong username or password.")),
-        SignIn::LockedOut(seconds) => Ok(Response::json(
+        refused => Ok(sign_in_refused(&refused)),
+    }
+}
+
+/// The address sign-in failures are counted under: the connecting one, or,
+/// behind a proxy the operator vouches for, the one that proxy reports
+/// (the last entry of the last `X-Forwarded-For` line: the only part of
+/// that header a client cannot write itself).
+fn client_address(app: &App, req: &HttpRequest) -> String {
+    if app.config.trusted_proxy {
+        let forwarded = req.headers.iter().rev().find(|(name, _)| name == "x-forwarded-for");
+        if let Some(address) = forwarded.and_then(|(_, value)| value.rsplit(',').next()).map(str::trim) {
+            if !address.is_empty() && address.len() <= 64 {
+                return address.to_ascii_lowercase();
+            }
+        }
+    }
+    req.peer.map(|peer| peer.ip().to_string()).unwrap_or_default()
+}
+
+/// The answer to a sign-in that was not looked at.
+fn sign_in_refused(outcome: &SignIn) -> Response {
+    match outcome {
+        SignIn::LockedOut(seconds) => Response::json(
             429,
             &obj! { "detail" => format!("Too many failed attempts. Try again in {seconds} seconds.") },
         )
-        .header("retry-after", seconds.to_string())),
+        .header("retry-after", seconds.to_string()),
+        _ => Response::json(503, &obj! { "detail" => "Too many sign-ins at once. Try again in a moment." })
+            .header("retry-after", "1"),
     }
 }
 
@@ -621,22 +657,39 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
             let (Some(current), Some(new)) = (value.str_at("current"), value.str_at("new")) else {
                 return Err(ApiError::invalid(&["body"], "current and new are required"));
             };
-            if new.chars().count() < 8 {
-                return Err(ApiError::invalid(&["body", "new"], "use at least 8 characters"));
-            }
-            if app.auth.sign_in(&user.username, current, Some(&user.password_hash)) != SignIn::Ok {
-                return Err(ApiError::forbidden("the current password is not correct"));
+            crate::app::check_password(&user.username, new, user.is_admin())
+                .map_err(|m| ApiError::invalid(&["body", "new"], m))?;
+            match app.auth.sign_in(&user.username, current, Some(&user.password_hash), &client_address(app, req)) {
+                SignIn::Ok => {}
+                SignIn::Wrong => return Err(ApiError::forbidden("the current password is not correct")),
+                refused => return Ok(sign_in_refused(&refused)),
             }
             let hash = app.auth.hash_password(new);
-            app.transact(|db| {
+            // Every token issued so far stops working, this one included;
+            // the answer carries a new one so that this session goes on.
+            let generation = app.transact(|db| {
                 db.users.update(&user.username, |u| {
                     u.password_hash = hash;
+                    u.revoke_tokens(settings.now.secs());
                     u.updated_at = now;
                 });
-                Ok(())
+                Ok(db.users.get(&user.username).map_or(0, |u| u.token_generation))
             })?;
             app.auth.forget(&user.username);
-            ok(obj! { "changed" => true })
+            ok(obj! {
+                "changed" => true,
+                "access_token" => app.auth.issue_token(&user.username, generation, Timestamp::now()),
+                "token_type" => "bearer",
+            })
+        }
+        // Sign out everywhere: every token issued to this user so far
+        // stops working.
+        ("POST", ["v1", "me", "logout"]) => {
+            app.transact(|db| {
+                db.users.update(&user.username, |u| u.revoke_tokens(settings.now.secs()));
+                Ok(())
+            })?;
+            ok(obj! { "signed_out" => true })
         }
         ("GET", ["v1", "changes"]) => {
             let since = req.query_param("since").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -696,10 +749,16 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                 .map_err(|e| body_error(e.at("usergroups")))?;
             let active = value.get("active").and_then(Json::as_bool);
             let password = match value.str_at("password") {
-                Some(p) if p.chars().count() < 8 => {
-                    return Err(ApiError::invalid(&["body", "password"], "use at least 8 characters"))
+                Some(p) => {
+                    // Judged by what the account will be after this change.
+                    let is_admin = match &groups {
+                        Some(groups) => groups.iter().any(|g| g == "admin"),
+                        None => app.lock().users.get(name).is_some_and(User::is_admin),
+                    };
+                    crate::app::check_password(name, p, is_admin)
+                        .map_err(|m| ApiError::invalid(&["body", "password"], m))?;
+                    Some(app.auth.hash_password(p))
                 }
-                Some(p) => Some(app.auth.hash_password(p)),
                 None => None,
             };
             let updated = app.transact(|db| {
@@ -717,6 +776,12 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
                     if let Some(active) = active {
                         u.active = active;
                     }
+                    // A new password or a disabled account withdraws the
+                    // tokens issued so far; enabling it again does not
+                    // bring them back.
+                    if password.is_some() || active == Some(false) {
+                        u.revoke_tokens(settings.now.secs());
+                    }
                     if let Some(hash) = password {
                         u.password_hash = hash;
                     }
@@ -729,6 +794,15 @@ fn v1(app: &App, req: &HttpRequest, user: &User, method: &str, segments: &[&str]
             })?;
             app.auth.forget(name);
             ok(updated.to_json())
+        }
+        // Clears the sign-in failures counted against an account.
+        ("POST", ["v1", "users", name, "unlock"]) => {
+            admin(user)?;
+            if !app.lock().users.contains(name) {
+                return Err(ApiError::not_found(format!("there is no user {name}")));
+            }
+            app.auth.unlock(name);
+            ok(obj! { "unlocked" => true })
         }
 
         // ---- capabilities and tenants

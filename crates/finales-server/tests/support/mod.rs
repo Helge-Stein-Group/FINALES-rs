@@ -8,6 +8,10 @@ use finales_tenant::{Client, ClientError};
 use std::net::TcpListener;
 use std::sync::Arc;
 
+/// The password of every account made by [`TestServer::user`]. (It must
+/// not contain the username, so it cannot be derived from it.)
+pub const PASSWORD: &str = "fixture-Pass-2468";
+
 pub struct TestServer {
     pub app: Arc<App>,
     pub url: String,
@@ -32,12 +36,11 @@ impl TestServer {
         TestServer::start(config())
     }
 
-    /// Creates the account `name` in `groups` and returns a client signed
-    /// in as it.
+    /// Creates the account `name` in `groups`, with the password
+    /// [`PASSWORD`], and returns a client signed in as it.
     pub fn user(&self, name: &str, groups: &[&str]) -> Client {
-        let password = format!("password-of-{name}");
-        self.app.create_user(name, &password, groups.iter().map(|g| g.to_string()).collect()).expect("the user is new");
-        Client::new(&self.url, name, &password).expect("a valid address")
+        self.app.create_user(name, PASSWORD, groups.iter().map(|g| g.to_string()).collect()).expect("the user is new");
+        Client::new(&self.url, name, PASSWORD).expect("a valid address")
     }
 
     /// Registers every capability published in FINALES2_schemas.
