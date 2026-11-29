@@ -2,7 +2,7 @@
 
 import { h, s, mount } from "./lib/dom.js";
 import * as api from "./lib/api.js";
-import { failure, toast } from "./lib/widgets.js";
+import { failure, toast, choiceDialog } from "./lib/widgets.js";
 import * as brand from "./lib/brand.js";
 import * as outbox from "./lib/outbox.js";
 import { overview } from "./views/overview.js";
@@ -37,7 +37,8 @@ const ROUTES = [
   [/^\/tenants\/([^/]+)$/, tenantSheet, "tenants"],
   [/^\/forms$/, formList, "forms"],
   [/^\/forms\/([^/]+)$/, formBuilder, "forms"],
-  [/^\/admin$/, admin, "admin"],
+  [/^\/admin$/, admin, "admin", (who) => who.is_admin],
+  [/^\/account$/, admin, "account"],
   [/^\/help(?:\/([^/]+))?(?:\/([^/]+))?$/, help, "help"],
 ];
 
@@ -120,7 +121,7 @@ function shell() {
     navLinks.set(key, link);
     return link;
   });
-  const out = h("button.quiet", { type: "button", onclick: () => { api.signOut(); stop(); signInView(); } }, "Sign out");
+  const out = h("button.quiet", { type: "button", onclick: () => leave() }, "Sign out");
   // Offered by the browser when the interface can be installed as an app.
   const install = h("button.quiet", { type: "button", id: "install", hidden: !installPrompt, onclick: async () => {
     if (!installPrompt) return;
@@ -134,11 +135,36 @@ function shell() {
     h("header.topbar",
       wordmark({ "aria-label": `${brand.current().name}, overview` }),
       h("nav.mainnav", { "aria-label": "Main" }, links),
-      h("div.account", install, h("a.who", { href: "#/admin", title: "Account" }, user.username), out)),
+      h("div.account", install, h("a.who", { href: user.is_admin ? "#/admin" : "#/account", title: "Account" }, user.username), out)),
     h("div.offline", { id: "offline", role: "status", hidden: reachable },
       h("strong", "The server cannot be reached. "), "Captures are kept on this device and sent later. ", h("a", { href: "#/capture" }, "Capture")),
     view);
   return view;
+}
+
+/** Signs out, after asking what to do with captures that still wait. */
+async function leave() {
+  const waiting = (await outbox.waiting()).length;
+  if (waiting) {
+    const choice = await choiceDialog(waiting === 1 ? "1 capture is not sent yet" : `${waiting} captures are not sent yet`,
+      "Kept captures are sent when you sign in on this device again.",
+      [{ label: "Discard", value: "discard", class: "danger" }, { label: "Keep on this device", value: "keep", class: "primary" }]);
+    if (!choice) return;
+    if (choice === "discard") await outbox.discard();
+  }
+  api.signOut();
+  stop();
+  signInView();
+}
+
+/** A route parameter as text, or null when it could not name one thing. */
+function routeParameter(raw) {
+  try {
+    const value = decodeURIComponent(raw);
+    return /[/?#\\\u0000-\u001f\u007f]/.test(value) || value === "." || value === ".." ? null : value;
+  } catch {
+    return null;
+  }
 }
 
 /** Called when the server stops or starts answering. */
@@ -181,7 +207,10 @@ async function render() {
   leavers = [];
   listeners = [];
   const view = document.getElementById("view");
-  const match = ROUTES.map(([pattern, build, section]) => [pattern.exec(path), build, section]).find(([m]) => m);
+  let match = ROUTES.map(([pattern, build, section, allowed]) => [pattern.exec(path), build, section, allowed]).find(([m]) => m);
+  if (match && match[3] && !match[3](user)) match = null;
+  const params = match ? match[0].slice(1).map((p) => (p === undefined ? undefined : routeParameter(p))) : [];
+  if (params.includes(null)) match = null;
   for (const [key, link] of navLinks) {
     if (match && match[2] === key) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -204,7 +233,6 @@ async function render() {
     go: (hash) => { location.hash = hash; },
   };
   try {
-    const params = match[0].slice(1).map((p) => (p === undefined ? undefined : decodeURIComponent(p)));
     const node = await match[1](ctx, ...params);
     if (mine !== generation) return;
     mount(view, node);
@@ -235,11 +263,12 @@ async function start() {
     // here, so that something can be captured on the spot.
     const known = error.status === 0 ? api.rememberedUser() : null;
     if (!known) {
-      if (error.status !== 0) api.signOut();
+      if (error.status !== 0) api.forget();
       signInView(error.status === 401 ? null : error.message);
       return;
     }
     user = known;
+    api.rememberUser(user);
     reachable = false;
   }
   shell();

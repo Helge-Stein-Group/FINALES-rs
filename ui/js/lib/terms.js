@@ -110,10 +110,10 @@ export function offersTable(r, { onChanged = () => {} } = {}) {
   }
   const rows = r.offers.map((o) => {
     const accept = r.may_award && r.status === "pending" && o.status === "open"
-      ? h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await post(`/api/v1/requests/${r.uuid}/award`, { offer: o.id }); toast("Offer accepted."); onChanged(); }) }, "Accept")
+      ? h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await post(`/api/v1/requests/${encodeURIComponent(r.uuid)}/award`, { offer: o.id }); toast("Offer accepted."); onChanged(); }) }, "Accept")
       : null;
     const withdraw = !accept && o.status === "open" && r.act_for && r.act_for.some((t) => t.uuid === o.tenant_uuid)
-      ? h("button.quiet", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await del(`/api/v1/offers/${o.id}`); onChanged(); }) }, "Withdraw")
+      ? h("button.quiet", { type: "button", onclick: (e) => act(e.currentTarget, async () => { await del(`/api/v1/offers/${encodeURIComponent(o.id)}`); onChanged(); }) }, "Withdraw")
       : null;
     return h("tr", { class: o.status === "open" || o.status === "accepted" ? null : "past" },
       h("td", h("strong", o.tenant_name || "A tenant"), o.note ? h("span.sub", o.note) : null),
@@ -149,7 +149,7 @@ export function offerForm(r, tenants, { current = null, onSent = () => {} } = {}
     problem.hidden = true;
     await act(submit, async () => {
       try {
-        await post(`/api/v1/requests/${r.uuid}/offers`, { tenant_uuid: tenant.value, price: price.value === "" ? null : Number(price.value), currency, expected_at: fromLocalInput(expected.value) || null, note: note.value });
+        await post(`/api/v1/requests/${encodeURIComponent(r.uuid)}/offers`, { tenant_uuid: tenant.value, price: price.value === "" ? null : Number(price.value), currency, expected_at: fromLocalInput(expected.value) || null, note: note.value });
         toast("Offer made.");
         onSent();
       } catch (error) {
@@ -183,7 +183,7 @@ export function scheduleForm(requestId, schedule, { tenant = null, onSaved = () 
     problem.hidden = true;
     await act(submit, async () => {
       try {
-        const saved = await put(`/api/v1/requests/${requestId}/schedule`, {
+        const saved = await put(`/api/v1/requests/${encodeURIComponent(requestId)}/schedule`, {
           tenant_uuid: tenant || undefined, resource: resource.value, booked_from: fromLocalInput(from.value), booked_until: fromLocalInput(until.value),
           expected_at: fromLocalInput(expected.value), note: note.value,
         });

@@ -26,7 +26,14 @@ And asking for something, from any script::
     data = tenant.request_and_wait("density", ["my_method"], {"temperature": 298.15})
 
 Only the standard library is used (urllib, json), so the file can be copied
-next to a script and imported.
+next to a script and imported. `https://` URLs work as they are: urllib
+checks the server's certificate against the system's certificate store.
+
+The name and password travel with the sign-in and the token with every
+call, so use `https://` for anything but a server on the same machine; a
+plain `http://` URL to another host gives a warning. A redirect is only
+followed within the same server (scheme, host and port); anything else is
+an error: give the URL of the server itself.
 """
 
 from __future__ import annotations
@@ -39,6 +46,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 from datetime import datetime, timedelta, timezone
 
 __all__ = ["Client", "FinalesError", "Quote", "RemoteFile", "Tenant"]
@@ -54,10 +62,65 @@ class FinalesError(Exception):
         self.detail = detail
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The token must not follow a redirect to another place, nor from
+    https to http: only a redirect within the same server is followed
+    (FINALES2 sends one when a path lacks its final slash)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if _origin(newurl) != _origin(req.full_url):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _origin(url):
+    """Scheme, host and port of a URL."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        scheme = parts.scheme.lower()
+        return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
+    except ValueError:
+        return None, url, None
+
+
+_LOCAL = ("localhost", "127.0.0.1", "::1")
+_CHUNK_MIN, _CHUNK_MAX = 64 << 10, 64 << 20
+
+
+def _seg(value):
+    """An id as one segment of a path."""
+    return urllib.parse.quote(str(value), safe="")
+
+
+def _chunk(value, default=8 << 20):
+    """The size of an upload part: the server's wish, within bounds."""
+    try:
+        wanted = int(value or default)
+    except (TypeError, ValueError):
+        wanted = default
+    return min(max(wanted, _CHUNK_MIN), _CHUNK_MAX)
+
+
 class Client:
-    """Signs in once and reuses the token; signs in again when it expires."""
+    """Signs in once and reuses the token; signs in again when it expires.
+
+    `url` is `http://…` or `https://…`; anything else raises FinalesError.
+    """
 
     def __init__(self, url, username, password, timeout=30.0):
+        url = str(url).strip()
+        try:
+            parts = urllib.parse.urlsplit(url)
+            host = parts.hostname
+        except ValueError:
+            parts, host = None, None
+        if parts is None or parts.scheme.lower() not in ("http", "https") or not host:
+            raise FinalesError(0, "the server URL must begin with http:// or https://")
+        if parts.query or parts.fragment or parts.username is not None:
+            raise FinalesError(0, "the server URL must not contain a user name, a query or a fragment")
+        if parts.scheme.lower() == "http" and host.lower() not in _LOCAL:
+            warnings.warn(f"{parts.scheme}://{parts.netloc} is not encrypted: the password and the token can be read on the way; use https://", stacklevel=2)
+        self._opener = urllib.request.build_opener(_NoRedirect)
         self.url = url.rstrip("/")
         self.username = username
         self.password = password
@@ -84,7 +147,7 @@ class Client:
                 headers["Authorization"] = f"Bearer {self._token}"
             request = urllib.request.Request(url, data=body, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                with self._opener.open(request, timeout=self.timeout) as response:
                     payload = response.read()
                     if headers_out is not None:
                         headers_out.update(response.headers.items())
@@ -92,6 +155,9 @@ class Client:
                         return payload
                     return json.loads(payload) if payload else None
             except urllib.error.HTTPError as error:
+                if 300 <= error.code < 400:
+                    error.close()
+                    raise FinalesError(error.code, f"{self.url} answered with a redirect to another address, which is not followed; use the URL of the server itself") from None
                 text = error.read().decode("utf-8", "replace")
                 if error.code == 401 and signed and attempt == 0:
                     self._token = None  # expired: sign in once more
@@ -156,8 +222,8 @@ class Client:
         begun = self.post("/api/v1/uploads", {
             "filename": os.path.basename(path), "content_type": content_type, "size": size,
             "target_kind": target_kind, "target_id": target_id, "caption": caption})
-        place = f"/api/v1/uploads/{begun['id']}"
-        part = int(begun.get("chunk_bytes") or 8 << 20)
+        place = f"/api/v1/uploads/{_seg(begun['id'])}"
+        part = _chunk(begun.get("chunk_bytes"))
         digest, offset, failures = hashlib.sha256(), 0, 0
         with open(path, "rb") as file:
             while offset < size:
@@ -192,14 +258,14 @@ class Client:
         """`length` bytes of an attachment from `start`."""
         if length <= 0:
             return b""
-        return self._send("GET", f"/api/v1/attachments/{attachment_id}/content", raw=True,
+        return self._send("GET", f"/api/v1/attachments/{_seg(attachment_id)}/content", raw=True,
                           headers={"Range": f"bytes={start}-{start + length - 1}"})
 
     def download_file(self, attachment_id, path, progress=None):
         """Fetches an attachment of any size into the file `path`, in
         parts, checks it against the SHA-256 the server keeps and returns
         its record."""
-        about = self.get(f"/api/v1/attachments/{attachment_id}")
+        about = self.get(f"/api/v1/attachments/{_seg(attachment_id)}")
         digest, offset = hashlib.sha256(), 0
         with open(path, "wb") as file:
             while offset < about["size"]:
@@ -232,7 +298,7 @@ class RemoteFile(io.RawIOBase):
     def __init__(self, client, attachment_id):
         super().__init__()
         self._client, self._id, self._at = client, attachment_id, 0
-        self.record = client.get(f"/api/v1/attachments/{attachment_id}")
+        self.record = client.get(f"/api/v1/attachments/{_seg(attachment_id)}")
         self.size = self.record["size"]
         self.name = self.record["filename"]
 
@@ -356,7 +422,7 @@ class Tenant:
 
     def result_of(self, request_id):
         """The result data of a request, or None while there is none."""
-        answer = self.client.get(f"/results_requested/{request_id}")
+        answer = self.client.get(f"/results_requested/{_seg(request_id)}")
         return answer["result"]["data"] if answer else None
 
     def request_and_wait(self, quantity, methods, parameters, timeout=None, poll=2.0, **terms):
@@ -367,7 +433,7 @@ class Tenant:
             data = self.result_of(request_id)
             if data is not None:
                 return data
-            status = (self.client.get(f"/requests/{request_id}") or {}).get("status")
+            status = (self.client.get(f"/requests/{_seg(request_id)}") or {}).get("status")
             if status == "retracted":
                 raise FinalesError(0, f"request {request_id} was retracted")
             if deadline is not None and time.monotonic() > deadline:
@@ -409,7 +475,7 @@ class Tenant:
     def reserve(self, request):
         """Reserves a request. False when another tenant was quicker."""
         try:
-            self.client.post(f"/requests/{request['uuid']}/update_status/", request_id=request["uuid"], new_status="reserved", status_change_message=f"Reserved for {self.name}.")
+            self.client.post(f"/requests/{_seg(request['uuid'])}/update_status/", request_id=request["uuid"], new_status="reserved", status_change_message=f"Reserved for {self.name}.")
             return True
         except FinalesError as error:
             if error.status == 400:
@@ -426,7 +492,7 @@ class Tenant:
         """Sets a request this tenant could not serve back to pending."""
         self._failed.add(request["uuid"])
         try:
-            self.client.post(f"/requests/{request['uuid']}/update_status/", request_id=request["uuid"], new_status="pending", status_change_message=message[:500])
+            self.client.post(f"/requests/{_seg(request['uuid'])}/update_status/", request_id=request["uuid"], new_status="pending", status_change_message=message[:500])
         except FinalesError as error:
             self.log(f"[{self.name}] could not give request {request['uuid']} back: {error}")
 
@@ -436,7 +502,7 @@ class Tenant:
         booking_ref, note. finales-rs only."""
         body = {key: (value.isoformat() if isinstance(value, datetime) else value) for key, value in fields.items()}
         body["tenant_uuid"] = self.tenant_uuid
-        return self.client.put(f"/api/v1/requests/{request_id}/schedule", body)
+        return self.client.put(f"/api/v1/requests/{_seg(request_id)}/schedule", body)
 
     def awarded(self):
         """Makes offers where requests ask for them and returns the
@@ -462,7 +528,7 @@ class Tenant:
                 continue
             expected = (_now() + offer.lead_time).isoformat() if offer.lead_time else None
             try:
-                self.client.post(f"/api/v1/requests/{request['uuid']}/offers", {"tenant_uuid": self.tenant_uuid, "price": offer.price, "currency": offer.currency, "expected_at": expected, "note": offer.note})
+                self.client.post(f"/api/v1/requests/{_seg(request['uuid'])}/offers", {"tenant_uuid": self.tenant_uuid, "price": offer.price, "currency": offer.currency, "expected_at": expected, "note": offer.note})
                 self.log(f"[{self.name}] made an offer for request {request['uuid']}")
                 offered = True
             except FinalesError as error:

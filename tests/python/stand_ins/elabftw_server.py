@@ -26,6 +26,7 @@ class ELabStandIn:
             9: {"id": 9, "title": "SDC 10", "is_bookable": 1},
         }
         self.events = []
+        self.redirect_to = None  # set to a URL to answer everything with a redirect
         stand_in = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -43,6 +44,8 @@ class ELabStandIn:
                 self.wfile.write(payload)
 
             def handle_call(self, method):
+                if stand_in.redirect_to:
+                    return self.reply(302, None, {"Location": stand_in.redirect_to})
                 if self.headers.get("Authorization") != stand_in.api_key:
                     return self.reply(401, {"description": "No API key received."})
                 url = urllib.parse.urlparse(self.path)

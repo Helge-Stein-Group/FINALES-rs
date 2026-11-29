@@ -9,11 +9,17 @@ it like for anything else; in a lab's internal workflow that is one
 "Capability request" step followed by a "Record schedule" step (see
 examples/sdc-measurement.bpmn, where a simulated calendar answers).
 
+    export FINALES_PASSWORD=... ELABFTW_API_KEY=3-...
     python3 elabftw_booking.py --url http://127.0.0.1:13371 \
-        --username elabftw-booking --password ... \
-        --elabftw https://eln.example.org --api-key 3-...
+        --username elabftw-booking --elabftw https://eln.example.org
+
+The password and the API key are read from the environment. They can be
+given as --password and --api-key instead, where other users of the
+machine can see them in the list of processes. eLabFTW has to be reached
+over https:// (--insecure-http lifts that, for a test installation).
 
 The resource is the title of a bookable eLabFTW resource, or its id.
+Only resources for which booking is switched on are answered for.
 Slots are placed within working hours (--hours, --weekends) in the time
 zone of the machine this runs on.
 
@@ -35,6 +41,7 @@ replace the three calls.
 
 import argparse
 import json
+import os
 import pathlib
 import sys
 import urllib.error
@@ -47,12 +54,39 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "clients" /
 from finales_client import Client, Tenant  # noqa: E402
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The API key must not follow a redirect to another place."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+MIN_MINUTES, MAX_MINUTES = 15, 1440
+
+
+def minutes_of(value):
+    """The duration of a booking in minutes, whatever the server let through."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value in (float("inf"), float("-inf")) or value != int(value):
+        raise RuntimeError("duration_minutes must be a whole number")
+    if not MIN_MINUTES <= int(value) <= MAX_MINUTES:
+        raise RuntimeError(f"duration_minutes must be between {MIN_MINUTES} and {MAX_MINUTES}")
+    return int(value)
+
+
 class ELab:
     """The few calls of the eLabFTW API v2 that booking needs."""
 
-    def __init__(self, url, api_key, timeout=30.0):
-        self.base = url.rstrip("/") + "/api/v2"
-        self.host = urllib.parse.urlparse(url).netloc
+    def __init__(self, url, api_key, timeout=30.0, insecure_http=False):
+        parts = urllib.parse.urlparse(str(url).strip())
+        if parts.scheme not in ("https", "http") or not parts.hostname:
+            raise RuntimeError("the eLabFTW URL must begin with https://")
+        if parts.scheme != "https" and not insecure_http:
+            raise RuntimeError("the eLabFTW URL must begin with https://, or the API key travels unencrypted (--insecure-http allows it)")
+        if not api_key:
+            raise RuntimeError("no eLabFTW API key: set ELABFTW_API_KEY")
+        self._opener = urllib.request.build_opener(_NoRedirect)
+        self.base = str(url).strip().rstrip("/") + "/api/v2"
+        self.host = parts.netloc
         self.api_key = api_key
         self.timeout = timeout
 
@@ -64,11 +98,14 @@ class ELab:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with self._opener.open(request, timeout=self.timeout) as response:
                 payload = response.read()
                 return (json.loads(payload) if payload else None), dict(response.headers.items())
         except urllib.error.HTTPError as error:
-            raise RuntimeError(f"eLabFTW answered {error.code} to {method} {path}: {error.read().decode('utf-8', 'replace')[:300]}") from None
+            with error:
+                if 300 <= error.code < 400:
+                    raise RuntimeError(f"eLabFTW answered {method} {path} with a redirect, which is not followed") from None
+                raise RuntimeError(f"eLabFTW answered {error.code} to {method} {path}: {error.read().decode('utf-8', 'replace')[:300]}") from None
         except (urllib.error.URLError, OSError) as error:
             raise RuntimeError(f"eLabFTW cannot be reached: {getattr(error, 'reason', error)}") from None
 
@@ -76,7 +113,17 @@ class ELab:
         """The bookable item named (or numbered) `wanted`: (id, title)."""
         wanted = str(wanted).strip()
         if wanted.lstrip("#").isdigit():
-            item, _ = self.call("GET", f"/items/{wanted.lstrip('#')}")
+            number = int(wanted.lstrip("#"))
+            try:
+                item, _ = self.call("GET", f"/items/{number}")
+            except RuntimeError as error:
+                if "answered 404" in str(error) or "answered 403" in str(error):
+                    item = None
+                else:
+                    raise
+            # Nothing about an item is passed on unless it can be booked.
+            if not isinstance(item, dict) or not int(item.get("is_bookable") or 0):
+                raise RuntimeError(f"the eLabFTW resource #{number} is not bookable")
             return int(item["id"]), item.get("title", wanted)
         items, _ = self.call("GET", "/items", query={"q": wanted, "limit": 50})
         named = [item for item in items or [] if str(item.get("title", "")).strip().lower() == wanted.lower()]
@@ -145,7 +192,7 @@ def first_free(booked, duration, earliest, hours=(8, 18), weekends=False, step=t
 def booking_tenant(client, elab, name="eLabFTW booking", method="calendar", hours=(8, 18), weekends=False):
     def book(request):
         parameters = request["parameters"]
-        minutes = int(parameters["duration_minutes"])
+        minutes = minutes_of(parameters.get("duration_minutes"))
         item_id, title = elab.resource(parameters["resource"])
         earliest = datetime.now().astimezone() + timedelta(minutes=5)
         if parameters.get("earliest"):
@@ -192,21 +239,39 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Serve the FINALES capability booking/calendar from the eLabFTW scheduler.")
     parser.add_argument("--url", required=True, help="the FINALES server")
     parser.add_argument("--username", required=True, help="the account of this tenant")
-    parser.add_argument("--password", required=True)
+    parser.add_argument("--password", help="its password; better set FINALES_PASSWORD: an option is visible to other local users")
     parser.add_argument("--elabftw", required=True, help="the eLabFTW installation, e.g. https://eln.example.org")
-    parser.add_argument("--api-key", required=True, help="an eLabFTW API key that may write")
+    parser.add_argument("--api-key", help="an eLabFTW API key that may write; better set ELABFTW_API_KEY: an option is visible to other local users")
+    parser.add_argument("--insecure-http", action="store_true", help="allow an http:// eLabFTW URL (the API key then travels unencrypted)")
     parser.add_argument("--name", default="eLabFTW booking", help="the name of the tenant")
     parser.add_argument("--method", default="calendar", help="the method of the booking capability this tenant offers")
     parser.add_argument("--hours", default="8-18", help="working hours in which slots are placed, e.g. 8-18; 0-24 for any time")
     parser.add_argument("--weekends", action="store_true", help="also book on Saturdays and Sundays")
-    parser.add_argument("--register", nargs=2, metavar=("ADMIN", "PASSWORD"), help="register the capability and this tenant first (finales-rs)")
+    parser.add_argument("--register", nargs="+", metavar="ADMIN", help="register the capability and this tenant first (finales-rs), as this administrator; the password comes from FINALES_ADMIN_PASSWORD, or follows the name (visible to other local users)")
     parser.add_argument("--rounds", type=int, help="stop after this many looks (for trying it out)")
     args = parser.parse_args(argv)
     opening, closing = (int(part) for part in args.hours.split("-"))
-
-    tenant = booking_tenant(Client(args.url, args.username, args.password), ELab(args.elabftw, args.api_key), args.name, args.method, (opening, closing), args.weekends)
+    password = args.password or os.environ.get("FINALES_PASSWORD")
+    api_key = args.api_key or os.environ.get("ELABFTW_API_KEY")
+    if not password:
+        parser.error("no password: set FINALES_PASSWORD")
+    if not api_key:
+        parser.error("no eLabFTW API key: set ELABFTW_API_KEY")
+    admin_password = None
     if args.register:
-        administrator = Client(args.url, *args.register)
+        if len(args.register) > 2:
+            parser.error("--register takes the administrator's name, and at most the password")
+        admin_password = args.register[1] if len(args.register) == 2 else os.environ.get("FINALES_ADMIN_PASSWORD")
+        if not admin_password:
+            parser.error("no administrator password: set FINALES_ADMIN_PASSWORD")
+    try:
+        elab = ELab(args.elabftw, api_key, insecure_http=args.insecure_http)
+    except RuntimeError as error:
+        parser.error(str(error))
+
+    tenant = booking_tenant(Client(args.url, args.username, password), elab, args.name, args.method, (opening, closing), args.weekends)
+    if args.register:
+        administrator = Client(args.url, args.register[0], admin_password)
         if not any(c["quantity"] == "booking" and c["method"] == args.method for c in administrator.get("/api/v1/capabilities")):
             administrator.post("/api/v1/capabilities", capability(args.method))
         if tenant.find_registration() is None:

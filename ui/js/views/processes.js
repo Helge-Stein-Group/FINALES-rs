@@ -89,7 +89,7 @@ export async function processDetail(ctx, processId) {
     }
     throw new Error(`Process ${processId} is not deployed.`);
   }
-  const definition = await get(`/api/v1/definitions/${row.definition.key}`);
+  const definition = await get(`/api/v1/definitions/${encodeURIComponent(row.definition.key)}`);
   ctx.title(definition.name || processId);
   const model = fromXml(definition.xml);
   const offer = definition.provides;

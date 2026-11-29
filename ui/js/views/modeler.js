@@ -11,7 +11,7 @@ import { createProps } from "../bpmn/props.js";
 export async function modelerView(ctx, draftId) {
   ctx.wide();
   const [draft, capabilities, forms, processes] = await Promise.all([
-    get(`/api/v1/models/${draftId}`), get("/api/v1/capabilities"), get("/api/v1/forms"), get("/api/v1/processes"),
+    get(`/api/v1/models/${encodeURIComponent(draftId)}`), get("/api/v1/capabilities"), get("/api/v1/forms"), get("/api/v1/processes"),
   ]);
   ctx.title(draft.name);
   const model = fromXml(draft.xml);
@@ -57,7 +57,7 @@ export async function modelerView(ctx, draftId) {
     if (!dirty) return saving;
     dirty = false;
     const xml = toXml(model);
-    saving = saving.then(() => put(`/api/v1/models/${draftId}`, { xml })).then(
+    saving = saving.then(() => put(`/api/v1/models/${encodeURIComponent(draftId)}`, { xml })).then(
       () => { if (!dirty) status.textContent = deployedVersion ? `Saved. Changes since version ${deployedVersion} are not deployed.` : "Saved. Not deployed."; },
       (error) => { dirty = true; status.textContent = `Not saved: ${error.message}`; });
     return saving;
@@ -89,7 +89,7 @@ export async function modelerView(ctx, draftId) {
     await act(button, async () => {
       await save();
       try {
-        const deployed = await post(`/api/v1/models/${draftId}/deploy`);
+        const deployed = await post(`/api/v1/models/${encodeURIComponent(draftId)}/deploy`);
         deployedVersion = deployed.version;
         status.textContent = `Saved and deployed as version ${deployed.version}.`;
         showProblems(deployed.problems || []);

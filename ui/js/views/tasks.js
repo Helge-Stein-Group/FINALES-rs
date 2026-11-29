@@ -82,7 +82,7 @@ export async function tasks(ctx, selectedKey, selectedWork = null) {
     }
     let task;
     try {
-      task = await get(`/api/v1/tasks/${selectedKey}`);
+      task = await get(`/api/v1/tasks/${encodeURIComponent(selectedKey)}`);
     } catch (error) {
       mount(detail, failure(error));
       return;
@@ -101,9 +101,9 @@ export async function tasks(ctx, selectedKey, selectedWork = null) {
 
     const complete = h("button.primary", { type: "submit", disabled: others }, "Complete task");
     const claim = !task.assignee
-      ? h("button", { type: "button", onclick: (e) => act(e.target, async () => { await post(`/api/v1/tasks/${task.key}/claim`); toast("Claimed."); }) }, "Claim")
+      ? h("button", { type: "button", onclick: (e) => act(e.target, async () => { await post(`/api/v1/tasks/${encodeURIComponent(task.key)}/claim`); toast("Claimed."); }) }, "Claim")
       : mine || ctx.user.is_admin
-        ? h("button", { type: "button", onclick: (e) => act(e.target, async () => { await post(`/api/v1/tasks/${task.key}/unclaim`); toast("Released."); }) }, "Release")
+        ? h("button", { type: "button", onclick: (e) => act(e.target, async () => { await post(`/api/v1/tasks/${encodeURIComponent(task.key)}/unclaim`); toast("Released."); }) }, "Release")
         : null;
     const body = h("form.stack", { novalidate: true },
       form ? form.node : extra ? h("div.field", h("div.label", "Variables"), h("div.hint", "Optional JSON. This task has no form."), extra) : null,
@@ -122,7 +122,7 @@ export async function tasks(ctx, selectedKey, selectedWork = null) {
       }
       complete.disabled = true;
       try {
-        await post(`/api/v1/tasks/${task.key}/complete`, { variables });
+        await post(`/api/v1/tasks/${encodeURIComponent(task.key)}/complete`, { variables });
         dirty = false;
         toast(`Completed: ${task.name}`);
         selectedKey = null;

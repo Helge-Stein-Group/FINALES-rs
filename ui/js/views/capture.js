@@ -37,7 +37,7 @@ export async function capture(ctx) {
     mount(pending, waiting.length ? h("div.notice.warn",
       h("strong", waiting.length === 1 ? "1 capture is waiting. " : `${waiting.length} captures are waiting. `),
       "Sent automatically when the server is reachable. ",
-      h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { const sent = await outbox.flush(); toast(sent ? `Sent ${sent}.` : "The server still cannot be reached."); drawPending(); drawRecent(); }) }, "Send now")) : null);
+      h("button", { type: "button", onclick: (e) => act(e.currentTarget, async () => { const sent = await outbox.flush(); if (sent) toast(`Sent ${sent}.`); else if ((await outbox.waiting()).length) toast("Not sent yet. The server cannot be reached."); drawPending(); drawRecent(); }) }, "Send now")) : null);
   };
   const drawRecent = async () => {
     try {
@@ -54,7 +54,7 @@ export async function capture(ctx) {
     }
   };
   await Promise.all([drawPending(), drawRecent()]);
-  const retry = () => outbox.flush().then((sent) => { if (sent) { drawPending(); drawRecent(); } });
+  const retry = () => outbox.flush().then(() => { drawPending(); drawRecent(); }).catch(() => {});
   window.addEventListener("online", retry);
   ctx.onLeave(() => window.removeEventListener("online", retry));
 
