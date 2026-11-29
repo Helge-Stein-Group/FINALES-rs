@@ -15,6 +15,20 @@
 //!
 //! For leniency with Camunda 7 models, `==`, `&&`, `||` and `!` are accepted
 //! as aliases of `=`, `and`, `or` and `not`.
+//!
+//! Expressions come from users, so everything about them is bounded:
+//!
+//! - Parentheses, lists and contexts nest at most 120 deep, and the parsed
+//!   expression is at most [`MAX_HEIGHT`] operations tall. A chain such as
+//!   `a + b + c + …` or `a.b.c.…` counts one per link, so chains longer
+//!   than that are refused. Parsing, evaluating and dropping an expression
+//!   therefore need a small, fixed amount of stack.
+//! - An evaluation has a work budget of 200,000 units. Every operation
+//!   costs one; a value that is built, copied or read from a variable also
+//!   costs one per element and one per 32 bytes of text.
+//! - No single string may exceed 1 MiB and no list or context 100,000
+//!   elements.
+//! - All regular expressions of one evaluation share one step budget.
 
 use crate::json::{Json, Map};
 use crate::regex::Regex;
@@ -83,7 +97,8 @@ pub struct Expr {
 /// Parses an expression (without a leading `=`).
 pub fn parse(source: &str) -> Result<Expr, FeelError> {
     let toks = lex(source)?;
-    let mut p = Parser { toks, pos: 0, depth: 0, end: source.chars().count() };
+    let steps = 100_000 + 8 * toks.len();
+    let mut p = Parser { toks, pos: 0, depth: 0, high: 0, steps, end: source.chars().count() };
     let root = p.expr()?;
     if p.pos < p.toks.len() {
         return Err(FeelError::at("unexpected input after the end of the expression", p.toks[p.pos].1));
@@ -93,7 +108,7 @@ pub fn parse(source: &str) -> Result<Expr, FeelError> {
 
 impl Expr {
     pub fn eval(&self, scope: &Scope) -> Result<Json, FeelError> {
-        let mut ev = Eval { scope, bound: Vec::new(), budget: 200_000 };
+        let mut ev = Eval { scope, bound: Vec::new(), budget: WORK_BUDGET, regex_steps: REGEX_STEPS, depth: 0 };
         ev.eval(&self.root)
     }
 }
@@ -420,10 +435,26 @@ pub const BUILTINS: [&str; 67] = [
     "keys",
 ];
 
+/// How deep parentheses, lists, contexts, calls and the like may nest. The
+/// parser recurses once per level.
+const MAX_NESTING: usize = 120;
+
+/// The tallest expression tree that is accepted. The evaluator recurses
+/// once per level, and so does dropping the tree.
+pub const MAX_HEIGHT: usize = 200;
+
 struct Parser {
     toks: Vec<(Tok, usize)>,
     pos: usize,
     depth: usize,
+    /// The height of the tallest node parsed since the enclosing node was
+    /// begun; see [`Parser::begin`].
+    high: usize,
+    /// Operands that may still be parsed. Telling a range or a list of
+    /// tests from a plain value after `in` means parsing it up to three
+    /// times, and that multiplies when such tests are nested. An honest
+    /// expression needs about one step per token.
+    steps: usize,
     end: usize,
 }
 
@@ -487,29 +518,58 @@ impl Parser {
         }
     }
 
-    fn expr(&mut self) -> Result<Node, FeelError> {
-        self.depth += 1;
-        if self.depth > 120 {
-            return Err(FeelError::at("expression is nested too deeply", self.here()));
+    fn too_deep(&self) -> FeelError {
+        FeelError::at("expression is nested too deeply or chains too many operations", self.here())
+    }
+
+    // Height accounting. Every function that puts a node on top of nodes it
+    // has parsed brackets its work with `begin` and `end` and calls `bump`
+    // for each node it adds. Between the two, `high` is the height of what
+    // has been built so far; afterwards it is the tallest of that and of
+    // what the caller had built before. A chain built in a loop grows by
+    // one per link, which is what keeps left-deep trees shallow.
+
+    fn begin(&mut self) -> usize {
+        std::mem::take(&mut self.high)
+    }
+
+    fn bump(&mut self) -> Result<(), FeelError> {
+        self.high += 1;
+        if self.high > MAX_HEIGHT {
+            return Err(self.too_deep());
         }
-        let node = self.or()?;
-        self.depth -= 1;
-        Ok(node)
+        Ok(())
+    }
+
+    fn end(&mut self, saved: usize) {
+        self.high = self.high.max(saved);
+    }
+
+    fn expr(&mut self) -> Result<Node, FeelError> {
+        self.or()
     }
 
     fn or(&mut self) -> Result<Node, FeelError> {
+        let saved = self.begin();
         let mut left = self.and()?;
         while self.eat_word("or") {
-            left = Node::Bin(Op::Or, Box::new(left), Box::new(self.and()?));
+            let right = self.and()?;
+            self.bump()?;
+            left = Node::Bin(Op::Or, Box::new(left), Box::new(right));
         }
+        self.end(saved);
         Ok(left)
     }
 
     fn and(&mut self) -> Result<Node, FeelError> {
+        let saved = self.begin();
         let mut left = self.comparison()?;
         while self.eat_word("and") {
-            left = Node::Bin(Op::And, Box::new(left), Box::new(self.comparison()?));
+            let right = self.comparison()?;
+            self.bump()?;
+            left = Node::Bin(Op::And, Box::new(left), Box::new(right));
         }
+        self.end(saved);
         Ok(left)
     }
 
@@ -526,21 +586,28 @@ impl Parser {
     }
 
     fn comparison(&mut self) -> Result<Node, FeelError> {
+        let saved = self.begin();
         let left = self.additive()?;
-        if let Some(op) = self.comparison_op() {
+        let node = if let Some(op) = self.comparison_op() {
             self.pos += 1;
-            return Ok(Node::Bin(op, Box::new(left), Box::new(self.additive()?)));
-        }
-        if self.eat_word("between") {
+            let right = self.additive()?;
+            self.bump()?;
+            Node::Bin(op, Box::new(left), Box::new(right))
+        } else if self.eat_word("between") {
             let lo = self.additive()?;
             self.expect_word("and")?;
             let hi = self.additive()?;
-            return Ok(Node::Between(Box::new(left), Box::new(lo), Box::new(hi)));
-        }
-        if self.eat_word("in") {
-            return Ok(Node::In(Box::new(left), self.tests()?));
-        }
-        Ok(left)
+            self.bump()?;
+            Node::Between(Box::new(left), Box::new(lo), Box::new(hi))
+        } else if self.eat_word("in") {
+            let tests = self.tests()?;
+            self.bump()?;
+            Node::In(Box::new(left), tests)
+        } else {
+            left
+        };
+        self.end(saved);
+        Ok(node)
     }
 
     /// The right-hand side of `in`: a range, a list, or `(test, test, …)`.
@@ -549,7 +616,7 @@ impl Parser {
             return Ok(vec![range]);
         }
         if self.is_sym("(") {
-            let save = self.pos;
+            let save = (self.pos, self.depth, self.high);
             self.pos += 1;
             let mut tests = vec![self.test()?];
             while self.eat_sym(",") {
@@ -558,7 +625,7 @@ impl Parser {
             if self.eat_sym(")") && tests.len() > 1 {
                 return Ok(tests);
             }
-            self.pos = save; // a parenthesised expression after all
+            (self.pos, self.depth, self.high) = save; // a parenthesised expression after all
         }
         Ok(vec![self.test()?])
     }
@@ -582,6 +649,7 @@ impl Parser {
             _ => return Ok(None),
         };
         let save = self.pos;
+        let (depth, high) = (self.depth, self.high);
         self.pos += 1;
         let attempt = (|| -> Result<Option<Test>, FeelError> {
             let lo = self.additive()?;
@@ -601,7 +669,7 @@ impl Parser {
         match attempt {
             Ok(Some(range)) => Ok(Some(range)),
             Ok(None) | Err(_) if !self.range_committed(save) => {
-                self.pos = save;
+                (self.pos, self.depth, self.high) = (save, depth, high);
                 Ok(None)
             }
             other => other,
@@ -615,6 +683,7 @@ impl Parser {
     }
 
     fn additive(&mut self) -> Result<Node, FeelError> {
+        let saved = self.begin();
         let mut left = self.multiplicative()?;
         loop {
             let op = if self.eat_sym("+") {
@@ -622,13 +691,17 @@ impl Parser {
             } else if self.eat_sym("-") {
                 Op::Sub
             } else {
+                self.end(saved);
                 return Ok(left);
             };
-            left = Node::Bin(op, Box::new(left), Box::new(self.multiplicative()?));
+            let right = self.multiplicative()?;
+            self.bump()?;
+            left = Node::Bin(op, Box::new(left), Box::new(right));
         }
     }
 
     fn multiplicative(&mut self) -> Result<Node, FeelError> {
+        let saved = self.begin();
         let mut left = self.power()?;
         loop {
             let op = if self.eat_sym("*") {
@@ -636,42 +709,73 @@ impl Parser {
             } else if self.eat_sym("/") {
                 Op::Div
             } else {
+                self.end(saved);
                 return Ok(left);
             };
-            left = Node::Bin(op, Box::new(left), Box::new(self.power()?));
+            let right = self.power()?;
+            self.bump()?;
+            left = Node::Bin(op, Box::new(left), Box::new(right));
         }
     }
 
     fn power(&mut self) -> Result<Node, FeelError> {
+        let saved = self.begin();
         let mut left = self.unary()?;
         while self.eat_sym("**") {
-            left = Node::Bin(Op::Pow, Box::new(left), Box::new(self.unary()?));
+            let right = self.unary()?;
+            self.bump()?;
+            left = Node::Bin(Op::Pow, Box::new(left), Box::new(right));
         }
+        self.end(saved);
         Ok(left)
     }
 
+    /// Prefix operators are collected in a loop, not by recursion: there
+    /// may be a hundred thousand of them.
     fn unary(&mut self) -> Result<Node, FeelError> {
-        if self.eat_sym("-") {
-            return Ok(Node::Neg(Box::new(self.unary()?)));
-        }
-        if self.is_sym("!") {
-            let at = self.here();
+        let saved = self.begin();
+        // `None` is a minus sign; `Some` is a `!` and where it stands.
+        let mut prefixes: Vec<Option<usize>> = Vec::new();
+        loop {
+            if self.is_sym("-") {
+                prefixes.push(None);
+            } else if self.is_sym("!") {
+                prefixes.push(Some(self.here()));
+            } else {
+                break;
+            }
+            if prefixes.len() > MAX_HEIGHT {
+                return Err(self.too_deep());
+            }
             self.pos += 1;
-            return Ok(Node::Call("not".into(), vec![self.unary()?], at));
         }
-        self.postfix()
+        let mut node = self.postfix()?;
+        for prefix in prefixes.into_iter().rev() {
+            self.bump()?;
+            node = match prefix {
+                None => Node::Neg(Box::new(node)),
+                Some(at) => Node::Call("not".into(), vec![node], at),
+            };
+        }
+        self.end(saved);
+        Ok(node)
     }
 
     fn postfix(&mut self) -> Result<Node, FeelError> {
+        let saved = self.begin();
         let mut node = self.primary()?;
         loop {
             if self.eat_sym(".") {
-                node = Node::Path(Box::new(node), self.member_name()?);
+                let member = self.member_name()?;
+                self.bump()?;
+                node = Node::Path(Box::new(node), member);
             } else if self.eat_sym("[") {
                 let index = self.expr()?;
                 self.expect_sym("]")?;
+                self.bump()?;
                 node = Node::Index(Box::new(node), Box::new(index));
             } else {
+                self.end(saved);
                 return Ok(node);
             }
         }
@@ -713,6 +817,35 @@ impl Parser {
     }
 
     fn primary(&mut self) -> Result<Node, FeelError> {
+        self.steps = self
+            .steps
+            .checked_sub(1)
+            .ok_or_else(|| FeelError::at("expression is too intricate to parse", self.here()))?;
+        // Every way in which the parser calls itself leads through here,
+        // whichever construct does the nesting.
+        self.depth += 1;
+        if self.depth > MAX_NESTING {
+            return Err(self.too_deep());
+        }
+        let node = if self.eat_sym("(") {
+            // Parentheses add no node of their own.
+            let inner = self.expr()?;
+            self.expect_sym(")")?;
+            inner
+        } else {
+            let saved = self.begin();
+            let node = self.construct()?;
+            self.bump()?;
+            self.end(saved);
+            node
+        };
+        self.depth -= 1;
+        Ok(node)
+    }
+
+    /// A literal, a name, or one of the constructs that start with a
+    /// keyword or a bracket: one node on top of whatever it contains.
+    fn construct(&mut self) -> Result<Node, FeelError> {
         let at = self.here();
         let tok = self.peek().cloned().ok_or_else(|| FeelError::at("unexpected end of expression", at))?;
         match tok {
@@ -723,12 +856,6 @@ impl Parser {
             Tok::Str(s) => {
                 self.pos += 1;
                 Ok(Node::Lit(Json::Str(s)))
-            }
-            Tok::Sym("(") => {
-                self.pos += 1;
-                let inner = self.expr()?;
-                self.expect_sym(")")?;
-                Ok(inner)
             }
             Tok::Sym("[") => {
                 self.pos += 1;
@@ -801,12 +928,16 @@ impl Parser {
                             self.expect_word("in")?;
                             let mut source = self.additive()?;
                             if self.eat_sym("..") {
-                                source = Node::Range(Box::new(source), Box::new(self.additive()?));
+                                let to = self.additive()?;
+                                self.bump()?;
+                                source = Node::Range(Box::new(source), Box::new(to));
                             }
                             iterations.push((var, source));
                             if !self.eat_sym(",") {
                                 break;
                             }
+                            // The evaluator nests once per variable.
+                            self.bump()?;
                         }
                         self.expect_word("return")?;
                         Ok(Node::For(iterations, Box::new(self.expr()?)))
@@ -839,10 +970,71 @@ impl Parser {
 
 // -------------------------------------------------------------- evaluator
 
+/// Work units of one evaluation.
+const WORK_BUDGET: usize = 200_000;
+/// The longest string an expression may hold, in bytes.
+pub const MAX_STRING_BYTES: usize = 1 << 20;
+/// The longest list or largest context an expression may hold.
+pub const MAX_ITEMS: usize = 100_000;
+/// Steps that the regular expressions of one evaluation may take together.
+const REGEX_STEPS: usize = 20_000_000;
+/// How deep the evaluator may recurse. The parser keeps expressions below
+/// [`MAX_HEIGHT`]; this is the second line of defence.
+const MAX_EVAL_DEPTH: usize = MAX_HEIGHT + 56;
+
+static NULL: Json = Json::Null;
+
+fn too_large() -> FeelError {
+    FeelError::new("expression builds a value that is too large")
+}
+
+fn too_much_work() -> FeelError {
+    FeelError::new("expression does too much work; reduce the size of the loops or lists involved")
+}
+
+/// Adds the cost of holding `v` to `total`: one unit per value and one per
+/// 32 bytes of text. Fails as soon as the value breaks a size limit or the
+/// total passes `limit`, without looking at the rest.
+fn weigh_into(v: &Json, total: &mut usize, limit: usize) -> Result<(), FeelError> {
+    *total += 1;
+    match v {
+        Json::Str(s) => {
+            if s.len() > MAX_STRING_BYTES {
+                return Err(too_large());
+            }
+            *total += s.len() / 32;
+        }
+        Json::Arr(items) => {
+            if items.len() > MAX_ITEMS {
+                return Err(too_large());
+            }
+            for item in items {
+                weigh_into(item, total, limit)?;
+            }
+        }
+        Json::Obj(map) => {
+            if map.len() > MAX_ITEMS {
+                return Err(too_large());
+            }
+            for (key, value) in map.iter() {
+                *total += key.len() / 32;
+                weigh_into(value, total, limit)?;
+            }
+        }
+        _ => {}
+    }
+    if *total > limit {
+        return Err(too_much_work());
+    }
+    Ok(())
+}
+
 struct Eval<'s, 'a> {
     scope: &'s Scope<'a>,
     bound: Vec<(String, Json)>,
     budget: usize,
+    regex_steps: usize,
+    depth: usize,
 }
 
 fn tidy(x: f64) -> f64 {
@@ -902,7 +1094,8 @@ fn arithmetic(op: Op, a: &Json, b: &Json) -> Json {
             Op::Add => x.checked_add(*y),
             Op::Sub => x.checked_sub(*y),
             Op::Mul => x.checked_mul(*y),
-            Op::Div if *y != 0 && x % y == 0 => Some(x / y),
+            // Checked: the smallest integer divided by -1 does not fit.
+            Op::Div if x.checked_rem(*y) == Some(0) => x.checked_div(*y),
             Op::Pow if (0..64).contains(y) => x.checked_pow(*y as u32),
             _ => None,
         };
@@ -924,10 +1117,59 @@ fn arithmetic(op: Op, a: &Json, b: &Json) -> Json {
 
 impl Eval<'_, '_> {
     fn spend(&mut self, cost: usize) -> Result<(), FeelError> {
-        self.budget = self.budget.checked_sub(cost).ok_or_else(|| {
-            FeelError::new("expression does too much work; reduce the size of the loops or lists involved")
-        })?;
+        self.budget = self.budget.checked_sub(cost).ok_or_else(too_much_work)?;
         Ok(())
+    }
+
+    /// The cost of holding `v`, checked against the size limits and against
+    /// what is left of the budget.
+    fn weigh(&self, v: &Json) -> Result<usize, FeelError> {
+        let mut total = 0;
+        weigh_into(v, &mut total, self.budget)?;
+        Ok(total)
+    }
+
+    /// Charges for a value that an operation has just produced. The
+    /// operation itself has paid one unit already.
+    fn charge(&mut self, v: &Json) -> Result<(), FeelError> {
+        let cost = self.weigh(v)?;
+        self.spend(cost - 1)
+    }
+
+    /// The value of a name, of a path into contexts or of a literal index,
+    /// without copying what it is taken from: `result.values[1]` must not
+    /// cost as much as all of `result`. `None` when the expression is not
+    /// of that kind (or the name is unknown); the caller then evaluates it
+    /// step by step.
+    fn peek(&self, node: &Node) -> Option<&Json> {
+        match node {
+            Node::Name(name) => {
+                self.bound.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v).or_else(|| self.scope.lookup(name))
+            }
+            Node::Path(base, key) => match self.peek(base)? {
+                Json::Obj(map) => Some(map.get(key).unwrap_or(&NULL)),
+                Json::Arr(_) => None,
+                _ => Some(&NULL),
+            },
+            Node::Index(base, index) => {
+                let Node::Lit(index) = &**index else { return None };
+                match (self.peek(base)?, index) {
+                    (Json::Arr(items), index) => {
+                        let position = index.as_i64()?;
+                        let len = items.len() as i64;
+                        let zero_based = if position > 0 { position - 1 } else { len + position };
+                        Some(if position != 0 && (0..len).contains(&zero_based) {
+                            &items[zero_based as usize]
+                        } else {
+                            &NULL
+                        })
+                    }
+                    (Json::Obj(map), Json::Str(key)) => Some(map.get(key).unwrap_or(&NULL)),
+                    _ => Some(&NULL),
+                }
+            }
+            _ => None,
+        }
     }
 
     fn lookup(&self, name: &str) -> Json {
@@ -945,14 +1187,40 @@ impl Eval<'_, '_> {
     }
 
     fn eval(&mut self, node: &Node) -> Result<Json, FeelError> {
+        self.depth += 1;
+        if self.depth > MAX_EVAL_DEPTH {
+            return Err(FeelError::new("expression is nested too deeply"));
+        }
+        let value = self.eval_node(node);
+        self.depth -= 1;
+        value
+    }
+
+    fn eval_node(&mut self, node: &Node) -> Result<Json, FeelError> {
         self.spend(1)?;
+        if matches!(node, Node::Name(_) | Node::Path(..) | Node::Index(..)) {
+            // Weigh first, copy second: the copy is what costs memory.
+            let cost = match self.peek(node) {
+                Some(found) => Some(self.weigh(found)?),
+                None => None,
+            };
+            if let Some(cost) = cost {
+                self.spend(cost - 1)?;
+                return Ok(self.peek(node).cloned().unwrap_or(Json::Null));
+            }
+        }
         Ok(match node {
-            Node::Lit(v) => v.clone(),
+            Node::Lit(v) => {
+                self.charge(v)?;
+                v.clone()
+            }
             Node::Name(name) => self.lookup(name),
             Node::Path(base, key) => match self.eval(base)? {
                 Json::Obj(m) => m.get(key).cloned().unwrap_or(Json::Null),
                 Json::Arr(items) => {
-                    Json::Arr(items.iter().map(|i| i.get(key).cloned().unwrap_or(Json::Null)).collect())
+                    let column = Json::Arr(items.iter().map(|i| i.get(key).cloned().unwrap_or(Json::Null)).collect());
+                    self.charge(&column)?;
+                    column
                 }
                 _ => Json::Null,
             },
@@ -983,6 +1251,15 @@ impl Eval<'_, '_> {
             },
             Node::Bin(op, l, r) => {
                 let (a, b) = (self.eval(l)?, self.eval(r)?);
+                if let (Op::Add, Json::Str(x), Json::Str(y)) = (op, &a, &b) {
+                    // Joining strings is how a short expression grows a
+                    // long value: check before the memory is taken.
+                    let len = x.len() + y.len();
+                    if len > MAX_STRING_BYTES {
+                        return Err(too_large());
+                    }
+                    self.spend(len / 32)?;
+                }
                 match op {
                     Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => compare_op(*op, &a, &b),
                     _ => arithmetic(*op, &a, &b),
@@ -1016,8 +1293,13 @@ impl Eval<'_, '_> {
             }
             Node::Range(lo, hi) => match (self.eval(lo)?.as_i64(), self.eval(hi)?.as_i64()) {
                 (Some(lo), Some(hi)) => {
-                    let len = (hi - lo).unsigned_abs() as usize + 1;
-                    self.spend(len)?;
+                    // The bounds may be any two integers; their distance
+                    // need not fit in one.
+                    let distance = hi.abs_diff(lo);
+                    if distance >= MAX_ITEMS as u64 {
+                        return Err(too_large());
+                    }
+                    self.spend(distance as usize + 1)?;
                     if lo <= hi {
                         Json::Arr((lo..=hi).map(Json::Int).collect())
                     } else {
@@ -1033,6 +1315,9 @@ impl Eval<'_, '_> {
                 let base = self.bound.len();
                 for (key, value) in entries {
                     let v = self.eval(value)?;
+                    // The entry is kept twice while the context is built.
+                    let cost = self.weigh(&v)?;
+                    self.spend(cost)?;
                     self.bound.push((key.clone(), v.clone()));
                     map.insert(key.as_str(), v);
                 }
@@ -1064,16 +1349,26 @@ impl Eval<'_, '_> {
             Node::Call(name, args, at) => {
                 let values = args.iter().map(|a| self.eval(a)).collect::<Result<Vec<_>, _>>()?;
                 self.spend(values.iter().map(|v| v.as_array().map_or(1, Vec::len)).sum())?;
-                call(name, values).map_err(|message| FeelError::at(message, *at))?
+                let result =
+                    call(name, values, &mut self.regex_steps).map_err(|message| FeelError::at(message, *at))?;
+                self.charge(&result)?;
+                result
             }
         })
     }
 
     fn iterate(&mut self, iterations: &[(String, Node)], body: &Node, out: &mut Vec<Json>) -> Result<(), FeelError> {
         let Some(((var, source), rest)) = iterations.split_first() else {
+            if out.len() >= MAX_ITEMS {
+                return Err(too_large());
+            }
             out.push(self.eval(body)?);
             return Ok(());
         };
+        self.depth += 1;
+        if self.depth > MAX_EVAL_DEPTH {
+            return Err(FeelError::new("expression is nested too deeply"));
+        }
         let items = match self.eval(source)? {
             Json::Arr(items) => items,
             Json::Null => Vec::new(),
@@ -1085,6 +1380,7 @@ impl Eval<'_, '_> {
             self.bound.pop();
             step?;
         }
+        self.depth -= 1;
         Ok(())
     }
 
@@ -1133,6 +1429,9 @@ impl Eval<'_, '_> {
         }
         let mut kept = Vec::new();
         for item in items {
+            // The item and each of its entries are copied into scope.
+            let cost = self.weigh(&item)?;
+            self.spend(2 * cost)?;
             let base_len = self.bound.len();
             if let Json::Obj(map) = &item {
                 for (k, v) in map.iter() {
@@ -1209,14 +1508,35 @@ fn round_to(value: f64, scale: i64, mode: Rounding) -> Json {
     number(rounded / factor)
 }
 
-fn regex(pattern: &Json) -> Result<Option<Regex>, String> {
-    match pattern.as_str() {
-        Some(p) => Regex::new(p).map(Some).map_err(|e| e.to_string()),
-        None => Ok(None),
-    }
+/// Compiles a pattern given to a function. Compiling is charged to the
+/// evaluation's step budget like matching: a short pattern can expand to
+/// a large program, and a loop can ask for it many times.
+fn regex(pattern: &Json, steps: &mut usize) -> Result<Option<Regex>, String> {
+    let Some(pattern) = pattern.as_str() else { return Ok(None) };
+    let compiled = Regex::new(pattern).map_err(|e| e.to_string())?;
+    *steps = steps
+        .checked_sub(compiled.size())
+        .ok_or("regular expression: pattern is too expensive to evaluate on this input")?;
+    Ok(Some(compiled))
 }
 
-fn call(name: &str, args: Vec<Json>) -> Result<Json, String> {
+/// The items of `lists` in order, each distinct value once. Values are
+/// grouped by fingerprint, so this does not compare every pair.
+fn distinct<'v>(lists: impl Iterator<Item = &'v Vec<Json>>) -> Vec<Json> {
+    let state = std::collections::hash_map::RandomState::new();
+    let mut seen: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+    let mut out: Vec<Json> = Vec::new();
+    for item in lists.flatten() {
+        let alike = seen.entry(item.fingerprint(&state)).or_default();
+        if !alike.iter().any(|i| out[*i] == *item) {
+            alike.push(out.len());
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+fn call(name: &str, args: Vec<Json>, regex_steps: &mut usize) -> Result<Json, String> {
     let arity = |range: std::ops::RangeInclusive<usize>| -> Result<(), String> {
         if range.contains(&args.len()) {
             Ok(())
@@ -1390,7 +1710,7 @@ fn call(name: &str, args: Vec<Json>) -> Result<Json, String> {
                 return Ok(Json::Null);
             }
             let count = args.get(2).and_then(Json::as_i64).unwrap_or(len).max(0);
-            let to = (from + count).min(len);
+            let to = from.saturating_add(count).min(len);
             Json::Str(text[from as usize..to as usize].iter().collect())
         }
         "upper case" => {
@@ -1418,24 +1738,30 @@ fn call(name: &str, args: Vec<Json>) -> Result<Json, String> {
         }
         "matches" => {
             arity(2..=2)?;
-            match (arg(0).as_str(), regex(arg(1))?) {
-                (Some(text), Some(re)) => Json::Bool(re.is_match(text).map_err(|e| e.to_string())?),
+            match (arg(0).as_str(), regex(arg(1), regex_steps)?) {
+                (Some(text), Some(re)) => Json::Bool(re.is_match_within(text, regex_steps).map_err(|e| e.to_string())?),
                 _ => Json::Null,
             }
         }
         "replace" => {
             arity(3..=3)?;
-            match (arg(0).as_str(), regex(arg(1))?, arg(2).as_str()) {
-                (Some(text), Some(re), Some(with)) => Json::Str(re.replace_all(text, with).map_err(|e| e.to_string())?),
+            match (arg(0).as_str(), regex(arg(1), regex_steps)?, arg(2).as_str()) {
+                (Some(text), Some(re), Some(with)) => Json::Str(
+                    re.replace_all_within(text, with, regex_steps, MAX_STRING_BYTES).map_err(|e| e.to_string())?,
+                ),
                 _ => Json::Null,
             }
         }
         "split" => {
             arity(2..=2)?;
-            match (arg(0).as_str(), regex(arg(1))?) {
-                (Some(text), Some(re)) => {
-                    Json::Arr(re.split(text).map_err(|e| e.to_string())?.into_iter().map(Json::Str).collect())
-                }
+            match (arg(0).as_str(), regex(arg(1), regex_steps)?) {
+                (Some(text), Some(re)) => Json::Arr(
+                    re.split_within(text, regex_steps, MAX_ITEMS)
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .map(Json::Str)
+                        .collect(),
+                ),
                 _ => Json::Null,
             }
         }
@@ -1444,6 +1770,12 @@ fn call(name: &str, args: Vec<Json>) -> Result<Json, String> {
             let Some(items) = arg(0).as_array() else { return Ok(Json::Null) };
             let separator = args.get(1).and_then(Json::as_str).unwrap_or("");
             let parts: Vec<String> = items.iter().filter(|i| !i.is_null()).map(text_of).collect();
+            // Many parts times a long separator is more than either.
+            let joined = parts.iter().map(String::len).sum::<usize>()
+                + separator.len().saturating_mul(parts.len().saturating_sub(1));
+            if joined > MAX_STRING_BYTES {
+                return Err("string join() would build a string that is too large".into());
+            }
             Json::Str(parts.join(separator))
         }
         "list contains" => {
@@ -1461,27 +1793,19 @@ fn call(name: &str, args: Vec<Json>) -> Result<Json, String> {
             }
         }
         "concatenate" | "union" => {
-            let mut out: Vec<Json> = Vec::new();
-            for list in &args {
-                let Some(items) = list.as_array() else { return Ok(Json::Null) };
-                for item in items {
-                    if name == "concatenate" || !out.contains(item) {
-                        out.push(item.clone());
-                    }
-                }
+            let Some(lists) = args.iter().map(Json::as_array).collect::<Option<Vec<_>>>() else {
+                return Ok(Json::Null);
+            };
+            if name == "concatenate" {
+                Json::Arr(lists.into_iter().flatten().cloned().collect())
+            } else {
+                Json::Arr(distinct(lists.into_iter()))
             }
-            Json::Arr(out)
         }
         "distinct values" => {
             arity(1..=1)?;
             let Some(items) = arg(0).as_array() else { return Ok(Json::Null) };
-            let mut out: Vec<Json> = Vec::new();
-            for item in items {
-                if !out.contains(item) {
-                    out.push(item.clone());
-                }
-            }
-            Json::Arr(out)
+            Json::Arr(distinct(std::iter::once(items)))
         }
         "insert before" => {
             arity(3..=3)?;
@@ -1560,7 +1884,7 @@ fn call(name: &str, args: Vec<Json>) -> Result<Json, String> {
                 return Ok(Json::Null);
             }
             let count = args.get(2).and_then(Json::as_i64).unwrap_or(len).max(0);
-            let to = (from + count).min(len);
+            let to = from.saturating_add(count).min(len);
             Json::Arr(items[from as usize..to as usize].to_vec())
         }
         "last" => {
@@ -1834,6 +2158,180 @@ mod tests {
         }
         assert!(parse("unknownfn(1)").unwrap_err().message.contains("unknown function"));
         assert!(evaluate("count(1, 2)", &Scope::new()).unwrap_err().message.contains("takes 1"));
+    }
+
+    #[test]
+    fn deep_and_long_expressions_are_refused_without_overflowing_the_stack() {
+        // Each of these recursed once per repetition somewhere: in the
+        // parser, in the evaluator or when the parsed tree was dropped. A
+        // stack overflow cannot be caught; it ends the process. The old
+        // limit was at about ten thousand repetitions.
+        let n = 100_000;
+        let wrap = |open: &str, core: &str, close: &str| open.repeat(n) + core + &close.repeat(n);
+        let variables = (0..n).map(|i| format!("v{i} in [1]")).collect::<Vec<_>>().join(", ");
+        let sources = [
+            wrap("-", "1", ""),
+            wrap("!", "true", ""),
+            wrap("", "1", "+1"),
+            wrap("", "1", "-1"),
+            wrap("", "1", "*1"),
+            wrap("", "1", "**1"),
+            wrap("", "a", ".b"),
+            wrap("", "a", "[1]"),
+            wrap("", "a", "[b]"),
+            wrap("", "true", " and true"),
+            wrap("", "true", " or true"),
+            wrap("(", "1", ")"),
+            wrap("[", "1", "]"),
+            wrap("{a:", "1", "}"),
+            wrap("not(", "true", ")"),
+            wrap("if 1 then 1 else ", "1", ""),
+            wrap("for x in ", "[1]", " return 1"),
+            wrap("1 in (", "1", ")"),
+            wrap("1 = (", "1", ")"),
+            format!("for {variables} return 1"),
+            format!("-(-(-(-({})))))", wrap("", "1", "+1")),
+        ];
+        for source in &sources {
+            let shown: String = source.chars().take(24).collect();
+            let err = evaluate(source, &Scope::new()).expect_err(&shown);
+            assert!(err.message.contains("nested too deeply"), "{shown}: {err}");
+            assert!(check_attribute(&format!("={source}")).is_err());
+        }
+    }
+
+    #[test]
+    fn expressions_at_the_height_limit_still_work() {
+        // What is accepted must also be evaluated and dropped safely. Run on
+        // a thread with a small stack so that a frame that grows shows here.
+        let work = || {
+            let v = vars();
+            let scope = Scope::new().layer(&v);
+            let links = MAX_HEIGHT - 2;
+            let sum = "1".to_string() + &"+1".repeat(links);
+            assert_eq!(evaluate(&sum, &scope).unwrap(), Json::Int(links as i64 + 1));
+            assert!(evaluate(&(sum + "+1+1+1"), &scope).is_err());
+            let path = "result".to_string() + &".x".repeat(links);
+            assert_eq!(evaluate(&path, &scope).unwrap(), Json::Null);
+            let index = "cells".to_string() + &"[item.ok or true]".repeat(MAX_HEIGHT - 5);
+            assert_eq!(evaluate(&format!("count({index})"), &scope).unwrap(), Json::Int(3));
+            let minus = "-".repeat(links) + "1";
+            assert_eq!(evaluate(&minus, &scope).unwrap(), Json::Int(1));
+            let nested = "[".repeat(110) + "1" + &"]".repeat(110);
+            assert!(evaluate(&nested, &scope).is_ok());
+            let lazy = "if false then 0 else ".repeat(110) + "7";
+            assert_eq!(evaluate(&lazy, &scope).unwrap(), Json::Int(7));
+            // A long list or sum of short terms is not tall.
+            let wide = format!("sum([{}])", vec!["amount.x + a.b.c[1] * 2"; 2000].join(", "));
+            assert!(evaluate(&wide, &scope).is_ok());
+            let chained = vec!["(1 + 2 * 3 - cells[1].cap)"; 150].join(" + ");
+            assert!(evaluate(&chained, &scope).is_ok());
+        };
+        std::thread::Builder::new().stack_size(1 << 20).spawn(work).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn nested_tests_do_not_multiply_the_parsing() {
+        // Each `in [` made the parser read what follows three times.
+        let source = "1 in [(".repeat(40) + "1" + &")]".repeat(40);
+        let err = parse(&source).unwrap_err();
+        assert!(err.message.contains("too intricate"), "{err}");
+        assert!(parse(&("1 in [(".repeat(6) + "1" + &")]".repeat(6))).is_ok());
+        assert_eq!(ev("1 in [2 in [3 in [3]], true]"), j("false"));
+        assert_eq!(ev("true in [2 in [3 in [3], 2]]"), j("true"));
+    }
+
+    #[test]
+    fn values_are_charged_by_size_and_capped() {
+        let scope = Scope::new();
+        // Doubling a string in every entry: 16 bytes become a gibibyte in
+        // 26 steps. It must fail long before the memory is taken.
+        let doubling = |start: &str, step: &dyn Fn(usize) -> String, n: usize| {
+            let mut entries = vec![format!("v0: {start}")];
+            entries.extend((1..=n).map(|i| format!("v{i}: {}", step(i))));
+            format!("{{{}}}.v{n}", entries.join(", "))
+        };
+        let strings = doubling("\"0123456789abcdef\"", &|i| format!("v{0} + v{0}", i - 1), 26);
+        let err = evaluate(&format!("string length({strings})"), &scope).unwrap_err();
+        assert!(err.message.contains("too large") || err.message.contains("too much work"), "{err}");
+        let lists = doubling("[1]", &|i| format!("[v{0}, v{0}]", i - 1), 30);
+        assert!(evaluate(&format!("count(flatten({lists}))"), &scope).is_err());
+        let appended = doubling("[1]", &|i| format!("concatenate(v{0}, v{0})", i - 1), 30);
+        assert!(evaluate(&appended, &scope).is_err());
+        // A few doublings are fine.
+        assert_eq!(
+            evaluate(&format!("string length({})", doubling("\"ab\"", &|i| format!("v{0} + v{0}", i - 1), 10)), &scope),
+            Ok(j("2048"))
+        );
+
+        // Functions that multiply their input.
+        for source in [
+            r#"string join(for i in 1..50000 return "", {a: "0123456789abcdef", b: a+a, c: b+b, d: c+c, e: d+d}.e)"#,
+            r#"replace({a: "aaaaaaaaaaaaaaaa", b: a+a, c: b+b, d: c+c, e: d+d, f: e+e, g: f+f, h: g+g}.h, "", {a: "aaaaaaaaaaaaaaaa", b: a+a, c: b+b, d: c+c, e: d+d, f: e+e, g: f+f, h: g+g}.h)"#,
+            "for i in 1..200000 return i",
+            "for i in -9223372036854775807..9223372036854775807 return i",
+            "for i in 9223372036854775807..-9223372036854775807 return i",
+            "for a in 1..400, b in 1..400 return [a, b]",
+        ] {
+            let err = evaluate(source, &scope).unwrap_err();
+            let expected = ["too large", "too long", "too much work"];
+            assert!(expected.iter().any(|e| err.message.contains(e)), "{source}: {err}");
+        }
+
+        // Reading one field of a large variable costs the field, not the
+        // variable; copying the variable costs its size.
+        let mut big = Map::new();
+        big.insert("values", Json::Arr((0..90_000).map(Json::Int).collect()));
+        big.insert("label", Json::from("x"));
+        let mut outer = Map::new();
+        outer.insert("result", Json::Obj(big));
+        let scope = Scope::new().layer(&outer);
+        let cheap =
+            "result.values[1] + result.values[-1] + result[\"values\"][2] + count([result.label, result.label])";
+        assert_eq!(evaluate(cheap, &scope), Ok(j("90002")));
+        assert_eq!(evaluate("count(result.values)", &scope), Ok(j("90000")));
+        assert!(evaluate("[result, result, result]", &scope).unwrap_err().message.contains("too much work"));
+        let mut huge = Map::new();
+        huge.insert("values", Json::Arr((0..150_000).map(Json::Int).collect()));
+        huge.insert("text", Json::Str("x".repeat(MAX_STRING_BYTES + 1)));
+        let scope = Scope::new().layer(&huge);
+        assert!(evaluate("count(values)", &scope).unwrap_err().message.contains("too large"));
+        assert!(evaluate("string length(text)", &scope).unwrap_err().message.contains("too large"));
+        assert_eq!(evaluate("values[150000]", &scope), Ok(j("149999")));
+    }
+
+    #[test]
+    fn integer_corner_cases_do_not_panic() {
+        assert_eq!(ev("(-9223372036854775807 - 1) / -1"), Json::Float(9.22337203685478e18));
+        assert_eq!(ev("-(-9223372036854775807 - 1)"), Json::Null);
+        assert_eq!(ev("abs(-9223372036854775807 - 1)"), Json::Null);
+        assert_eq!(ev("7 / 0"), Json::Null);
+        assert_eq!(ev(r#"substring("battery", 2, 9223372036854775807)"#), j(r#""attery""#));
+        assert_eq!(ev("sublist([1,2,3], 2, 9223372036854775807)"), j("[2,3]"));
+        assert_eq!(ev("for i in 3..1 return i"), j("[3,2,1]"));
+        assert_eq!(ev("union([1, 2.0, \"a\"], [2, 1.0, \"a\", {b: 1}], [{b: 1.0}])"), j(r#"[1,2.0,"a",{"b":1}]"#));
+        assert_eq!(ev("distinct values([[1], [1.0], [2], [1]])"), j("[[1],[2]]"));
+        assert_eq!(ev("count(distinct values(for i in 1..20000 return modulo(i, 7)))"), j("7"));
+    }
+
+    #[test]
+    fn regular_expressions_share_one_budget() {
+        let scope = Scope::new();
+        // A million characters with a pattern that the old matcher recursed
+        // on once per character.
+        let long = r#"{a: "aaaaaaaaaaaaaaaa", b: a+a, c: b+b, d: c+c, e: d+d, f: e+e, g: f+f, h: g+g, i: h+h,
+                       j: i+i, k: j+j, l: k+k, m: l+l, n: m+m, o: n+n, p: o+o, q: p+p}.q"#;
+        assert_eq!(evaluate(&format!("matches({long}, \"^a*$\")"), &scope), Ok(j("true")));
+        assert_eq!(evaluate(&format!("matches({long} , \"^(a+)+b$\")"), &scope), Ok(j("false")));
+        // Many searches in one evaluation draw on the same budget.
+        let many = format!("for i in 1..40 return matches({long}, \"b\")");
+        let err = evaluate(&many, &scope).unwrap_err();
+        assert!(err.message.contains("too expensive") || err.message.contains("too much work"), "{err}");
+        assert_eq!(evaluate(r#"replace("a b  c", "\s+", "_")"#, &scope), Ok(j(r#""a_b_c""#)));
+        // Compiling a pattern that expands to a large program counts too.
+        let compiling = r#"for i in 1..3000 return matches("a", "((a{0,20}){0,20}){0,20}")"#;
+        assert!(evaluate(compiling, &scope).unwrap_err().message.contains("too expensive"));
+        assert!(evaluate(r#"for i in 1..3000 return matches("a", "^a{1,20}$")"#, &scope).is_ok());
     }
 
     #[test]

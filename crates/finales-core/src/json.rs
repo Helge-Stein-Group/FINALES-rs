@@ -4,22 +4,79 @@
 //! order drives the order of generated form fields, and the schema crate
 //! reproduces the key order of the upstream pydantic output.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 /// An insertion-ordered string-keyed map.
-#[derive(Clone, Debug, Default)]
+///
+/// Small maps are a plain list of entries. Once a map passes
+/// [`INDEX_THRESHOLD`] entries it also keeps a hash index from key to
+/// position, so that lookups and inserts stay constant-time however many
+/// keys a client sends. `remove` keeps the order of the remaining entries
+/// and is linear in the size of the map.
+#[derive(Clone, Default)]
 pub struct Map {
     entries: Vec<(String, Json)>,
+    /// Key to position in `entries`; present only for large maps. Boxed so
+    /// that the many small maps, and with them every `Json`, stay small.
+    #[allow(clippy::box_collection)]
+    index: Option<Box<HashMap<String, usize>>>,
+}
+
+/// Maps with more entries than this carry a hash index.
+const INDEX_THRESHOLD: usize = 24;
+
+impl fmt::Debug for Map {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.entries.iter().map(|(k, v)| (k, v))).finish()
+    }
 }
 
 impl Map {
     pub fn new() -> Self {
-        Map { entries: Vec::new() }
+        Map { entries: Vec::new(), index: None }
     }
 
     pub fn with_capacity(n: usize) -> Self {
-        Map { entries: Vec::with_capacity(n) }
+        Map { entries: Vec::with_capacity(n), index: None }
+    }
+
+    /// Builds a map from entries whose keys are known to be distinct.
+    fn from_distinct(entries: Vec<(String, Json)>) -> Self {
+        let mut map = Map { entries, index: None };
+        map.reindex();
+        map
+    }
+
+    /// Rebuilds the index after the positions of entries have changed.
+    fn reindex(&mut self) {
+        self.index = (self.entries.len() > INDEX_THRESHOLD)
+            .then(|| Box::new(self.entries.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)).collect()));
+    }
+
+    fn position(&self, key: &str) -> Option<usize> {
+        match &self.index {
+            Some(index) => index.get(key).copied(),
+            None => self.entries.iter().position(|(k, _)| k == key),
+        }
+    }
+
+    /// Appends an entry whose key is known to be absent.
+    fn push(&mut self, key: String, value: Json) -> usize {
+        let at = self.entries.len();
+        match &mut self.index {
+            Some(index) => {
+                index.insert(key.clone(), at);
+                self.entries.push((key, value));
+            }
+            None => {
+                self.entries.push((key, value));
+                if self.entries.len() > INDEX_THRESHOLD {
+                    self.reindex();
+                }
+            }
+        }
+        at
     }
 
     pub fn len(&self) -> usize {
@@ -31,30 +88,39 @@ impl Map {
     }
 
     pub fn get(&self, key: &str) -> Option<&Json> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.position(key).map(|i| &self.entries[i].1)
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
-        self.entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.position(key).map(|i| &mut self.entries[i].1)
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
-        self.get(key).is_some()
+        self.position(key).is_some()
     }
 
     /// Inserts or replaces. A replaced key keeps its original position.
     pub fn insert(&mut self, key: impl Into<String>, value: Json) -> Option<Json> {
         let key = key.into();
-        if let Some(slot) = self.get_mut(&key) {
-            return Some(std::mem::replace(slot, value));
+        if let Some(i) = self.position(&key) {
+            return Some(std::mem::replace(&mut self.entries[i].1, value));
         }
-        self.entries.push((key, value));
+        self.push(key, value);
         None
     }
 
     pub fn remove(&mut self, key: &str) -> Option<Json> {
-        let idx = self.entries.iter().position(|(k, _)| k == key)?;
-        Some(self.entries.remove(idx).1)
+        let idx = self.position(key)?;
+        let removed = self.entries.remove(idx).1;
+        if let Some(index) = &mut self.index {
+            index.remove(key);
+            for at in index.values_mut() {
+                if *at > idx {
+                    *at -= 1;
+                }
+            }
+        }
+        Some(removed)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Json)> {
@@ -75,18 +141,16 @@ impl Map {
 
     /// Returns the value for `key`, inserting `make()` first if it is absent.
     pub fn get_or_insert_with(&mut self, key: &str, make: impl FnOnce() -> Json) -> &mut Json {
-        let idx = match self.entries.iter().position(|(k, _)| k == key) {
+        let idx = match self.position(key) {
             Some(i) => i,
-            None => {
-                self.entries.push((key.to_string(), make()));
-                self.entries.len() - 1
-            }
+            None => self.push(key.to_string(), make()),
         };
         &mut self.entries[idx].1
     }
 
     pub fn sort_keys(&mut self) {
         self.entries.sort_by(|a, b| a.0.cmp(&b.0));
+        self.reindex();
     }
 
     /// Copies every entry of `other` into `self`, replacing existing keys.
@@ -188,6 +252,51 @@ impl Json {
     }
 
     /// The JSON Schema type name of this value.
+    /// A hash that is the same for values that compare equal (so `1` and
+    /// `1.0` agree, and objects regardless of key order). It lets callers
+    /// find duplicates in a list without comparing every pair.
+    pub fn fingerprint(&self, state: &std::collections::hash_map::RandomState) -> u64 {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut h = state.build_hasher();
+        match self {
+            Json::Null => h.write_u8(0),
+            Json::Bool(b) => {
+                h.write_u8(1);
+                h.write_u8(*b as u8);
+            }
+            Json::Int(_) | Json::Float(_) => {
+                h.write_u8(2);
+                // Integers and floats that denote the same number are equal.
+                let x = self.as_f64().unwrap_or(0.0);
+                h.write_u64(if x == 0.0 { 0 } else { x.to_bits() });
+            }
+            Json::Str(s) => {
+                h.write_u8(3);
+                s.hash(&mut h);
+            }
+            Json::Arr(items) => {
+                h.write_u8(4);
+                h.write_usize(items.len());
+                for item in items {
+                    h.write_u64(item.fingerprint(state));
+                }
+            }
+            Json::Obj(map) => {
+                h.write_u8(5);
+                h.write_usize(map.len());
+                let mut sum = 0u64;
+                for (k, v) in map.iter() {
+                    let mut entry = state.build_hasher();
+                    k.hash(&mut entry);
+                    entry.write_u64(v.fingerprint(state));
+                    sum = sum.wrapping_add(entry.finish());
+                }
+                h.write_u64(sum);
+            }
+        }
+        h.finish()
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             Json::Null => "null",
@@ -693,10 +802,11 @@ fn dedupe(entries: Vec<(String, Json)>) -> Map {
         }
     }
     if !duplicate {
-        return Map { entries };
+        drop(seen);
+        return Map::from_distinct(entries);
     }
     let keep: Vec<bool> = entries.iter().enumerate().map(|(i, (k, _))| seen.get(k.as_str()) == Some(&i)).collect();
-    Map { entries: entries.into_iter().zip(keep).filter(|(_, k)| *k).map(|(e, _)| e).collect() }
+    Map::from_distinct(entries.into_iter().zip(keep).filter(|(_, k)| *k).map(|(e, _)| e).collect())
 }
 
 // ------------------------------------------------------------ conversions
@@ -1196,6 +1306,82 @@ mod tests {
         assert_eq!(Colour::Red.to_json(), Json::from("red"));
         assert_eq!(Colour::from_json(&Json::from("blue")).unwrap(), Colour::Blue);
         assert!(Colour::from_json(&Json::from("green")).unwrap_err().to_string().contains("red, blue"));
+    }
+
+    #[test]
+    fn large_maps_stay_fast_and_ordered() {
+        // 200,000 keys: with a linear scan per insert this takes minutes.
+        let n = 200_000;
+        let mut map = Map::new();
+        for i in 0..n {
+            assert!(map.insert(format!("k{i}"), Json::Int(i)).is_none());
+        }
+        assert_eq!(map.len(), n as usize);
+        for i in (0..n).step_by(7) {
+            assert_eq!(map.get(&format!("k{i}")), Some(&Json::Int(i)));
+        }
+        assert!(map.get("absent").is_none());
+        // Replacing keeps the position; the order is still that of insertion.
+        assert_eq!(map.insert("k5", Json::Int(-5)), Some(Json::Int(5)));
+        assert_eq!(map.iter().nth(5), Some(("k5", &Json::Int(-5))));
+        assert_eq!(map.clone(), map);
+        // Removal keeps the order and the index in step.
+        assert_eq!(map.remove("k1"), Some(Json::Int(1)));
+        assert!(!map.contains_key("k1"));
+        assert_eq!(map.iter().nth(1), Some(("k2", &Json::Int(2))));
+        assert_eq!(map.get("k199999"), Some(&Json::Int(199_999)));
+        *map.get_or_insert_with("fresh", || Json::Int(0)) = Json::Int(1);
+        assert_eq!(map["fresh"], Json::Int(1));
+        assert_eq!(map.keys().last(), Some("fresh"));
+        map.sort_keys();
+        assert_eq!(map.keys().next(), Some("fresh"));
+        assert_eq!(map.get("k100"), Some(&Json::Int(100)));
+        assert_eq!(map.get_mut("k2").map(std::mem::take), Some(Json::Int(2)));
+
+        // Parsing: duplicates still resolve to the last value, in place.
+        let mut text = String::from("{");
+        for i in 0..n {
+            text.push_str(&format!("\"k{i}\":{i},"));
+        }
+        text.push_str("\"k3\":true}");
+        let parsed = Json::parse(&text).unwrap();
+        assert_eq!(parsed.as_object().unwrap().len(), n as usize);
+        assert_eq!(parsed["k3"], Json::Bool(true));
+        assert_eq!(parsed["k199999"], Json::Int(199_999));
+    }
+
+    #[test]
+    fn small_maps_behave_the_same_around_the_index_threshold() {
+        for size in [0, 1, INDEX_THRESHOLD - 1, INDEX_THRESHOLD, INDEX_THRESHOLD + 1, INDEX_THRESHOLD + 5] {
+            let mut map: Map = (0..size).map(|i| (format!("k{i}"), Json::Int(i as i64))).collect();
+            assert_eq!(map.len(), size);
+            for i in 0..size {
+                assert_eq!(map.get(&format!("k{i}")), Some(&Json::Int(i as i64)), "size {size}");
+            }
+            // Remove from the middle so that later positions shift.
+            for i in (0..size).rev().step_by(2).chain((0..size).rev().skip(1).step_by(2)) {
+                let key = format!("k{i}");
+                assert!(map.remove(&key).is_some());
+                assert!(map.get(&key).is_none());
+                assert!(map.keys().all(|k| map.get(k).is_some()), "size {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_index_does_not_make_values_larger() {
+        assert!(std::mem::size_of::<Json>() <= 40, "{}", std::mem::size_of::<Json>());
+    }
+
+    #[test]
+    fn fingerprints_agree_with_equality() {
+        let state = std::collections::hash_map::RandomState::new();
+        let print = |text: &str| Json::parse(text).unwrap().fingerprint(&state);
+        assert_eq!(print("1"), print("1.0"));
+        assert_eq!(print(r#"{"a":1,"b":[2,"x"]}"#), print(r#"{"b":[2.0,"x"],"a":1}"#));
+        assert_ne!(print("[1,2]"), print("[2,1]"));
+        assert_ne!(print(r#""1""#), print("1"));
+        assert_ne!(print("null"), print("false"));
     }
 
     #[test]

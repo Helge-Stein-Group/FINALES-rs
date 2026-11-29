@@ -4,6 +4,10 @@
 //! declarations are rejected outright, which rules out entity-expansion and
 //! external-entity attacks; only the five predefined entities and numeric
 //! character references are decoded.
+//!
+//! Limits: elements nest at most 128 deep, an element carries at most 256
+//! attributes, and at most 256 namespace declarations are in effect at any
+//! point. BPMN files stay far below all three.
 
 use std::fmt;
 
@@ -125,6 +129,11 @@ pub fn escape(text: &str) -> String {
 }
 
 const MAX_DEPTH: usize = 128;
+/// Attributes on one element.
+const MAX_ATTRIBUTES: usize = 256;
+/// Namespace declarations in effect at one point of the document. Every
+/// prefixed name is looked up among them, so the list must stay short.
+const MAX_SCOPES: usize = 256;
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 struct Parser<'a> {
@@ -262,6 +271,7 @@ impl<'a> Parser<'a> {
         let scope_mark = self.scopes.len();
 
         let mut raw_attrs: Vec<(&'a str, String)> = Vec::new();
+        let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
         let self_closing = loop {
             let before = self.pos;
             self.skip_ws();
@@ -294,13 +304,31 @@ impl<'a> Parser<'a> {
                     if raw.contains('<') {
                         return Err(self.err("'<' is not allowed in an attribute value"));
                     }
-                    if raw_attrs.iter().any(|(n, _)| *n == name) {
+                    if raw_attrs.len() >= MAX_ATTRIBUTES {
+                        return Err(self.err(&format!("an element has more than {MAX_ATTRIBUTES} attributes")));
+                    }
+                    // A short list is scanned; a long one is looked up.
+                    let duplicate = if raw_attrs.len() < 16 {
+                        raw_attrs.iter().any(|(n, _)| *n == name)
+                    } else {
+                        if seen.is_empty() {
+                            seen.extend(raw_attrs.iter().map(|(n, _)| *n));
+                        }
+                        !seen.insert(name)
+                    };
+                    if duplicate {
                         return Err(self.err(&format!("duplicate attribute {name}")));
                     }
                     let value = self.decode(raw)?;
-                    if name == "xmlns" {
-                        self.scopes.push((String::new(), value.clone()));
-                    } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+                    let declared = match name.strip_prefix("xmlns") {
+                        Some("") => Some(""),
+                        Some(rest) => rest.strip_prefix(':'),
+                        None => None,
+                    };
+                    if let Some(prefix) = declared {
+                        if self.scopes.len() >= MAX_SCOPES {
+                            return Err(self.err("too many namespace declarations are in effect"));
+                        }
                         self.scopes.push((prefix.to_string(), value.clone()));
                     }
                     raw_attrs.push((name, value));
@@ -452,6 +480,30 @@ mod tests {
         }
         let deep = "<a>".repeat(200) + &"</a>".repeat(200);
         assert!(parse(&deep).is_err());
+    }
+
+    #[test]
+    fn attributes_and_namespace_declarations_are_capped() {
+        let with = |count: usize, name: &str| {
+            let mut doc = String::from("<a");
+            for i in 0..count {
+                doc.push_str(&format!(" {name}{i}=\"v\""));
+            }
+            doc + "/>"
+        };
+        assert_eq!(parse(&with(256, "k")).unwrap().attributes.len(), 256);
+        assert!(parse(&with(257, "k")).unwrap_err().message.contains("more than 256 attributes"));
+        // 50,000 attributes are refused at once instead of being compared
+        // pairwise.
+        assert!(parse(&with(50_000, "k")).is_err());
+        // Duplicates are found in long lists as in short ones.
+        let twice = with(200, "k").replace("/>", " k150='again'/>");
+        assert!(parse(&twice).unwrap_err().message.contains("duplicate attribute k150"));
+        // Declarations pile up along the nesting; the total is bounded.
+        let level = with(100, "xmlns:p").replace("<a", "<e").replace("/>", ">");
+        let nested = level.repeat(3) + &"</e>".repeat(3);
+        assert!(parse(&nested).unwrap_err().message.contains("namespace declarations"));
+        assert!(parse(&(level.repeat(2) + &"</e>".repeat(2))).is_ok());
     }
 
     #[test]

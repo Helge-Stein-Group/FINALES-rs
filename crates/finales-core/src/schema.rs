@@ -6,9 +6,16 @@
 //! resolved within the document (`#`, `#/$defs/Name`, any JSON pointer).
 //! `format` is treated as an annotation, as the specification allows, and
 //! unknown keywords such as the FINALES `unit` are ignored.
+//!
+//! Schemas come from users as well as from administrators, so the work of
+//! one validation is bounded: a budget of sub-schema checks that grows with
+//! the size of the instance (see [`validate`]), one shared step budget for
+//! all patterns, a nesting limit, and a reference that leads back to itself
+//! at the same place in the instance is reported instead of followed.
 
 use crate::json::{Json, Map};
-use crate::regex::Regex;
+use crate::regex::{self, Regex};
+use std::collections::HashMap;
 use std::fmt;
 
 /// One reason an instance does not satisfy a schema.
@@ -31,10 +38,60 @@ impl fmt::Display for Violation {
     }
 }
 
-/// Validates `instance` against `schema`, returning every violation found.
+/// Sub-schema checks every validation may make ...
+const BASE_WORK: usize = 250_000;
+/// ... plus this many per value in the instance ...
+const WORK_PER_VALUE: usize = 8;
+/// ... up to this many in total.
+const MAX_WORK: usize = 20_000_000;
+/// Pattern steps every validation may take, plus [`PATTERN_STEPS_PER_BYTE`]
+/// per byte of text in the instance.
+const BASE_PATTERN_STEPS: usize = 2_000_000;
+const PATTERN_STEPS_PER_BYTE: usize = 32;
+/// Violations kept per list; a value that is wrong in more places than this
+/// is no better described by naming them all.
+const MAX_VIOLATIONS: usize = 1000;
+
+/// The number of values in `v` and the bytes of text (strings and keys).
+fn measure(v: &Json) -> (usize, usize) {
+    match v {
+        Json::Str(s) => (1, s.len()),
+        Json::Arr(items) => items.iter().map(measure).fold((1, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
+        Json::Obj(map) => {
+            map.iter().map(|(k, v)| (k.len(), measure(v))).fold((1, 0), |a, (k, b)| (a.0 + b.0, a.1 + b.1 + k))
+        }
+        _ => (1, 0),
+    }
+}
+
+/// Validates `instance` against `schema`, returning every violation found
+/// (at most 1000 of them).
+///
+/// The work is bounded. A schema can ask for far more checks than it has
+/// keywords, for instance by referring to itself twice from an `allOf`.
+/// Every check of a value against a sub-schema is counted; the allowance is
+/// 250,000 plus 8 per value in the instance, at most 20 million. When it is
+/// used up the result is a single violation with the keyword `budget`.
 pub fn validate(schema: &Json, instance: &Json) -> Result<(), Vec<Violation>> {
-    let mut ctx = Ctx { root: schema, out: Vec::new(), depth: 0 };
+    let (values, bytes) = measure(instance);
+    let mut ctx = Ctx {
+        root: schema,
+        out: Vec::new(),
+        depth: 0,
+        work: BASE_WORK.saturating_add(values.saturating_mul(WORK_PER_VALUE)).min(MAX_WORK),
+        pattern_steps: BASE_PATTERN_STEPS.saturating_add(bytes.saturating_mul(PATTERN_STEPS_PER_BYTE)),
+        exhausted: false,
+        active: Vec::new(),
+        patterns: HashMap::new(),
+    };
     ctx.check(schema, instance, "");
+    if ctx.exhausted {
+        return Err(vec![Violation {
+            path: String::new(),
+            keyword: "budget",
+            message: "the schema asks for more checks than are allowed for a value of this size".into(),
+        }]);
+    }
     if ctx.out.is_empty() {
         Ok(())
     } else {
@@ -84,6 +141,16 @@ struct Ctx<'a> {
     root: &'a Json,
     out: Vec<Violation>,
     depth: usize,
+    /// Checks that may still be made.
+    work: usize,
+    /// Steps that patterns may still take, all of them together.
+    pattern_steps: usize,
+    /// Set when either allowance is used up; everything unwinds from there.
+    exhausted: bool,
+    /// The (schema, instance) pairs being checked right now, by address.
+    active: Vec<(usize, usize)>,
+    /// Compiled patterns by the address of their text in the schema.
+    patterns: HashMap<usize, Option<Regex>>,
 }
 
 fn type_matches(name: &str, v: &Json) -> bool {
@@ -103,8 +170,48 @@ fn child(path: &str, segment: &str) -> String {
     format!("{path}/{}", segment.replace('~', "~0").replace('/', "~1"))
 }
 
+/// Enough of the compact form of `v` to show 60 characters of it. The
+/// value may be large; it is not serialised in full.
+fn sketch(v: &Json, out: &mut String) {
+    const ENOUGH: usize = 60 * 4;
+    let clipped = |s: &str| Json::Str(s.chars().take(61).collect()).to_compact();
+    match v {
+        Json::Arr(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if out.len() > ENOUGH {
+                    return;
+                }
+                if i > 0 {
+                    out.push(',');
+                }
+                sketch(item, out);
+            }
+            out.push(']');
+        }
+        Json::Obj(map) => {
+            out.push('{');
+            for (i, (key, value)) in map.iter().enumerate() {
+                if out.len() > ENOUGH {
+                    return;
+                }
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&clipped(key));
+                out.push(':');
+                sketch(value, out);
+            }
+            out.push('}');
+        }
+        Json::Str(s) if s.len() > ENOUGH => out.push_str(&clipped(s)),
+        scalar => out.push_str(&scalar.to_compact()),
+    }
+}
+
 fn brief(v: &Json) -> String {
-    let text = v.to_compact();
+    let mut text = String::new();
+    sketch(v, &mut text);
     if text.chars().count() > 60 {
         format!("{}…", text.chars().take(60).collect::<String>())
     } else {
@@ -114,7 +221,48 @@ fn brief(v: &Json) -> String {
 
 impl<'a> Ctx<'a> {
     fn fail(&mut self, path: &str, keyword: &'static str, message: impl Into<String>) {
-        self.out.push(Violation { path: path.to_string(), keyword, message: message.into() });
+        if self.out.len() < MAX_VIOLATIONS {
+            self.out.push(Violation { path: path.to_string(), keyword, message: message.into() });
+        }
+    }
+
+    /// Takes `cost` from the allowance; false once it is used up.
+    fn spend(&mut self, cost: usize) -> bool {
+        match self.work.checked_sub(cost) {
+            Some(left) if !self.exhausted => {
+                self.work = left;
+                true
+            }
+            _ => {
+                self.exhausted = true;
+                false
+            }
+        }
+    }
+
+    /// The compiled form of a pattern in the schema; `None` if it is not a
+    /// valid pattern. Each pattern is compiled once per validation.
+    fn pattern(&mut self, text: &'a str) -> Option<&Regex> {
+        let key = text.as_ptr() as usize;
+        if !self.patterns.contains_key(&key) {
+            self.spend(1 + text.len() / 16);
+            self.patterns.insert(key, Regex::new(text).ok());
+        }
+        self.patterns.get(&key).and_then(Option::as_ref)
+    }
+
+    /// Matches `text` against a pattern of the schema, drawing on the
+    /// shared step allowance. `None` if the pattern cannot be evaluated.
+    fn pattern_matches(&mut self, pattern: &'a str, text: &str) -> Option<bool> {
+        let mut steps = self.pattern_steps.min(regex::default_steps(text));
+        let granted = steps;
+        let outcome = self.pattern(pattern)?.is_match_within(text, &mut steps);
+        self.pattern_steps -= granted - steps;
+        if outcome.is_err() && granted < regex::default_steps(text) {
+            // It was the shared allowance that ran out, not this pattern's.
+            self.exhausted = true;
+        }
+        outcome.ok()
     }
 
     /// Runs `check` without recording, returning the violations it produced.
@@ -130,18 +278,32 @@ impl<'a> Ctx<'a> {
             Json::Obj(s) => s,
             _ => return, // `true` and anything malformed accept every value
         };
+        if !self.spend(1) {
+            return;
+        }
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             self.depth -= 1;
             return self.fail(path, "$ref", "schema is nested or recursive beyond the supported depth");
         }
+        self.active.push((schema as *const Json as usize, inst as *const Json as usize));
         self.check_object_schema(s, inst, path);
+        self.active.pop();
         self.depth -= 1;
     }
 
     fn check_object_schema(&mut self, s: &'a Map, inst: &Json, path: &str) {
         if let Some(Json::Str(reference)) = s.get("$ref") {
+            self.spend(1 + reference.len() / 16);
             match resolve_ref(self.root, reference) {
+                // Checking a value against a schema that is already being
+                // checked against that same value can add nothing; it is
+                // how a schema that refers to itself loops for ever.
+                Some(target)
+                    if self.active.contains(&(target as *const Json as usize, inst as *const Json as usize)) =>
+                {
+                    self.fail(path, "$ref", format!("schema reference {reference} leads back to itself"));
+                }
                 Some(target) => self.check(target, inst, path),
                 None => self.fail(path, "$ref", format!("schema reference {reference} cannot be resolved")),
             }
@@ -161,7 +323,7 @@ impl<'a> Ctx<'a> {
         }
 
         if let Some(Json::Arr(options)) = s.get("enum") {
-            if !options.contains(inst) {
+            if self.spend(options.len()) && !options.contains(inst) {
                 let shown: Vec<String> = options.iter().take(12).map(brief).collect();
                 let more = if options.len() > 12 { ", …" } else { "" };
                 self.fail(path, "enum", format!("must be one of: {}{more}", shown.join(", ")));
@@ -245,13 +407,21 @@ impl<'a> Ctx<'a> {
                     self.fail(path, keyword, format!("expected {}, got {}", types.join(" or "), inst.type_name()));
                 }
             }
-            [only] => self.out.extend(only.iter().cloned()),
+            [only] => self.adopt(only),
             several => {
                 self.fail(path, keyword, "does not match any of the allowed alternatives");
                 if let Some(closest) = several.iter().min_by_key(|r| r.len()) {
-                    self.out.extend(closest.iter().cloned());
+                    self.adopt(closest);
                 }
             }
+        }
+    }
+
+    /// Records the violations a probe found as violations of the value.
+    fn adopt(&mut self, found: &[Violation]) {
+        let room = MAX_VIOLATIONS.saturating_sub(self.out.len());
+        if self.spend(found.len().min(room)) {
+            self.out.extend(found.iter().take(room).cloned());
         }
     }
 
@@ -303,7 +473,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn check_string(&mut self, s: &Map, text: &str, path: &str) {
+    fn check_string(&mut self, s: &'a Map, text: &str, path: &str) {
         let length = text.chars().count() as i64;
         if let Some(min) = s.get("minLength").and_then(Json::as_i64) {
             if length < min {
@@ -318,10 +488,16 @@ impl<'a> Ctx<'a> {
             }
         }
         if let Some(Json::Str(pattern)) = s.get("pattern") {
-            match Regex::new(pattern).and_then(|re| re.is_match(text)) {
-                Ok(true) => {}
-                Ok(false) => self.fail(path, "pattern", format!("does not match the pattern {pattern}")),
-                Err(e) => self.fail(path, "pattern", format!("pattern {pattern} cannot be evaluated: {}", e.0)),
+            match self.pattern_matches(pattern, text) {
+                Some(true) => {}
+                Some(false) => self.fail(path, "pattern", format!("does not match the pattern {pattern}")),
+                None => {
+                    let reason = match Regex::new(pattern) {
+                        Err(e) => e.0,
+                        Ok(_) => "pattern is too expensive to evaluate on this input".to_string(),
+                    };
+                    self.fail(path, "pattern", format!("pattern {pattern} cannot be evaluated: {reason}"));
+                }
             }
         }
     }
@@ -340,8 +516,17 @@ impl<'a> Ctx<'a> {
                 self.fail(path, "maxItems", format!("must have at most {max} {unit}"));
             }
         }
-        if s.get("uniqueItems").and_then(Json::as_bool) == Some(true) {
-            let duplicate = items.iter().enumerate().any(|(i, a)| items[..i].contains(a));
+        if s.get("uniqueItems").and_then(Json::as_bool) == Some(true) && self.spend(items.len()) {
+            // Equal items have equal fingerprints, so only items that share
+            // one need comparing.
+            let state = std::collections::hash_map::RandomState::new();
+            let mut seen: HashMap<u64, Vec<&Json>> = HashMap::new();
+            let duplicate = items.iter().any(|item| {
+                let alike = seen.entry(item.fingerprint(&state)).or_default();
+                let known = alike.contains(&item);
+                alike.push(item);
+                known
+            });
             if duplicate {
                 self.fail(path, "uniqueItems", "items must be unique");
             }
@@ -355,6 +540,12 @@ impl<'a> Ctx<'a> {
             (_, rest) => (&[], rest),
         };
         for (i, item) in items.iter().enumerate() {
+            if self.exhausted {
+                return;
+            }
+            if prefix.get(i).is_none() && rest.is_none() {
+                break;
+            }
             let item_path = format!("{path}/{i}");
             if let Some(sub) = prefix.get(i) {
                 self.check(sub, item, &item_path);
@@ -364,7 +555,9 @@ impl<'a> Ctx<'a> {
         }
 
         if let Some(contains) = s.get("contains") {
-            let hits = items.iter().filter(|item| self.probe(contains, item, path).is_empty()).count() as i64;
+            let hits =
+                items.iter().filter(|item| !self.exhausted && self.probe(contains, item, path).is_empty()).count()
+                    as i64;
             let min = s.get("minContains").and_then(Json::as_i64).unwrap_or(1);
             if hits < min {
                 self.fail(path, "contains", "does not contain a required kind of item");
@@ -390,6 +583,7 @@ impl<'a> Ctx<'a> {
             }
         }
         if let Some(Json::Arr(required)) = s.get("required") {
+            self.spend(required.len());
             for name in required.iter().filter_map(Json::as_str) {
                 if !map.contains_key(name) {
                     self.fail(&child(path, name), "required", "is required");
@@ -414,22 +608,25 @@ impl<'a> Ctx<'a> {
         }
 
         let properties = s.get("properties").and_then(Json::as_object);
-        let patterns: Vec<(&str, Option<Regex>, &'a Json)> = match s.get("patternProperties") {
-            Some(Json::Obj(pp)) => pp.iter().map(|(p, sub)| (p, Regex::new(p).ok(), sub)).collect(),
+        let patterns: Vec<(&'a str, &'a Json)> = match s.get("patternProperties") {
+            Some(Json::Obj(pp)) => pp.iter().collect(),
             _ => Vec::new(),
         };
         let additional = s.get("additionalProperties");
         let names = s.get("propertyNames");
 
         for (key, value) in map.iter() {
+            if self.exhausted || !self.spend(patterns.len()) {
+                return;
+            }
             let value_path = child(path, key);
             let mut matched = false;
             if let Some(sub) = properties.and_then(|p| p.get(key)) {
                 matched = true;
                 self.check(sub, value, &value_path);
             }
-            for (_, re, sub) in &patterns {
-                if re.as_ref().is_some_and(|re| re.is_match(key).unwrap_or(false)) {
+            for (pattern, sub) in &patterns {
+                if self.pattern_matches(pattern, key) == Some(true) {
                     matched = true;
                     self.check(sub, value, &value_path);
                 }
@@ -562,42 +759,92 @@ fn walk_schema(root: &Json, schema: &Json, at: &str, depth: usize) -> Result<(),
     Ok(())
 }
 
+/// Values a dereferenced schema may have. References multiply: a schema of
+/// a few lines can expand to gigabytes.
+const MAX_EXPANDED_VALUES: usize = 200_000;
+
 /// Returns a copy of `schema` with every local `$ref` replaced by its
 /// target and the definition tables removed. Fails on recursive schemas,
-/// which cannot be expanded.
+/// which cannot be expanded, on schemas nested more than 200 deep, and when
+/// the result would have more than 200,000 values.
 pub fn dereference(schema: &Json) -> Result<Json, String> {
-    let mut trail = Vec::new();
-    expand(schema, schema, &mut trail)
+    let mut expander =
+        Expander { root: schema, trail: Vec::new(), done: HashMap::new(), room: MAX_EXPANDED_VALUES, depth: 0 };
+    expander.expand(schema)
 }
 
-fn expand(root: &Json, node: &Json, trail: &mut Vec<String>) -> Result<Json, String> {
-    match node {
-        Json::Arr(items) => Ok(Json::Arr(items.iter().map(|i| expand(root, i, trail)).collect::<Result<_, _>>()?)),
-        Json::Obj(map) => {
-            let mut out = Map::new();
-            if let Some(Json::Str(reference)) = map.get("$ref") {
-                if trail.contains(reference) {
-                    return Err(format!("schema reference {reference} is recursive"));
-                }
-                let target = resolve_ref(root, reference)
-                    .ok_or_else(|| format!("schema reference {reference} cannot be resolved"))?;
-                trail.push(reference.clone());
-                let expanded = expand(root, target, trail)?;
-                trail.pop();
-                match expanded {
-                    Json::Obj(m) => out = m,
-                    other => return Ok(other),
-                }
-            }
-            for (key, value) in map.iter() {
-                if key == "$ref" || key == "$defs" || key == "definitions" {
-                    continue;
-                }
-                out.insert(key, expand(root, value, trail)?);
-            }
-            Ok(Json::Obj(out))
+struct Expander<'a> {
+    root: &'a Json,
+    /// The references being expanded right now.
+    trail: Vec<&'a str>,
+    /// Finished expansions by reference, so that each target is worked out
+    /// once however often it is used.
+    done: HashMap<&'a str, Json>,
+    /// Values the result may still gain.
+    room: usize,
+    depth: usize,
+}
+
+impl<'a> Expander<'a> {
+    fn take(&mut self, values: usize) -> Result<(), String> {
+        self.room = self.room.checked_sub(values).ok_or_else(|| {
+            format!("schema has more than {MAX_EXPANDED_VALUES} values once its references are expanded")
+        })?;
+        Ok(())
+    }
+
+    fn expand(&mut self, node: &'a Json) -> Result<Json, String> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err("schema is nested too deeply".into());
         }
-        other => Ok(other.clone()),
+        let expanded = self.expand_node(node);
+        self.depth -= 1;
+        expanded
+    }
+
+    fn expand_node(&mut self, node: &'a Json) -> Result<Json, String> {
+        self.take(1)?;
+        match node {
+            Json::Arr(items) => Ok(Json::Arr(items.iter().map(|i| self.expand(i)).collect::<Result<_, _>>()?)),
+            Json::Obj(map) => {
+                let mut out = Map::new();
+                if let Some(Json::Str(reference)) = map.get("$ref") {
+                    let reference = reference.as_str();
+                    let expanded = match self.done.get(reference) {
+                        Some(known) => {
+                            let copy = known.clone();
+                            self.take(measure(&copy).0)?;
+                            copy
+                        }
+                        None => {
+                            if self.trail.contains(&reference) {
+                                return Err(format!("schema reference {reference} is recursive"));
+                            }
+                            let target = resolve_ref(self.root, reference)
+                                .ok_or_else(|| format!("schema reference {reference} cannot be resolved"))?;
+                            self.trail.push(reference);
+                            let expanded = self.expand(target)?;
+                            self.trail.pop();
+                            self.done.insert(reference, expanded.clone());
+                            expanded
+                        }
+                    };
+                    match expanded {
+                        Json::Obj(m) => out = m,
+                        other => return Ok(other),
+                    }
+                }
+                for (key, value) in map.iter() {
+                    if key == "$ref" || key == "$defs" || key == "definitions" {
+                        continue;
+                    }
+                    out.insert(key, self.expand(value)?);
+                }
+                Ok(Json::Obj(out))
+            }
+            other => Ok(other.clone()),
+        }
     }
 }
 
@@ -736,6 +983,99 @@ mod tests {
         assert_eq!(errors(tree, r#"{"kids":[{"kids":3}]}"#), ["/kids/0/kids: expected array, got integer"]);
         let cycle = r##"{"$defs":{"A":{"$ref":"#/$defs/A"}},"$ref":"#/$defs/A"}"##;
         assert!(!errors(cycle, "1").is_empty());
+    }
+
+    #[test]
+    fn self_referring_schemas_are_cut_short() {
+        // Each level asks for the level below twice: 2^200 checks if they
+        // were all made. The reference is recognised as leading back to
+        // the schema that is being checked against the same value.
+        let twice = r##"{"allOf":[{"$ref":"#"},{"$ref":"#"}]}"##;
+        let found = validate(&j(twice), &j("1")).unwrap_err();
+        assert!(found.iter().all(|v| v.keyword == "$ref"), "{found:?}");
+        assert!(found[0].message.contains("leads back to itself"));
+        // The same through definitions, and with a detour that changes
+        // nothing about the value.
+        let detour = r##"{"$defs":{"a":{"anyOf":[{"$ref":"#/$defs/b"},{"$ref":"#/$defs/b"}]},
+                                 "b":{"not":{"not":{"$ref":"#/$defs/a"}}}},"$ref":"#/$defs/a"}"##;
+        assert!(validate(&j(detour), &j(r#"{"x":[1,2]}"#)).is_err());
+        // Recursion that moves through the value is fine.
+        let list = r##"{"type":"array","items":{"$ref":"#"}}"##;
+        assert!(validate(&j(list), &j("[[[],[[]]],[]]")).is_ok());
+        assert!(validate(&j(list), &j("[[[],[[1]]],[]]")).is_err());
+    }
+
+    #[test]
+    fn work_is_bounded_by_a_budget() {
+        // No reference leads back to itself here, yet the number of checks
+        // doubles with every definition: 2^40 in all.
+        let mut defs = Map::new();
+        defs.insert("d0", j(r#"{"type":"integer"}"#));
+        for i in 1..=40 {
+            let below = format!("#/$defs/d{}", i - 1);
+            defs.insert(
+                format!("d{i}"),
+                crate::obj! { "allOf" => crate::arr![
+                    crate::obj! { "$ref" => below.as_str() }, crate::obj! { "$ref" => below.as_str() }
+                ] },
+            );
+        }
+        let schema = crate::obj! { "$defs" => Json::Obj(defs), "$ref" => "#/$defs/d40" };
+        let found = validate(&schema, &j("1")).unwrap_err();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].keyword, "budget");
+        // The same schema eighteen levels deep is within the budget.
+        let small = crate::obj! { "$defs" => schema["$defs"].clone(), "$ref" => "#/$defs/d15" };
+        assert!(validate(&small, &j("1")).is_ok());
+        assert_eq!(validate(&small, &j("1.5")).unwrap_err().len(), MAX_VIOLATIONS);
+
+        // An honest schema on a large value stays within it: the budget
+        // grows with the value.
+        let big = Json::Arr((0..200_000).map(Json::Int).collect());
+        let honest = j(r#"{"type":"array","items":{"anyOf":[{"type":"integer","minimum":0},{"type":"null"}]},
+                           "uniqueItems":true}"#);
+        assert!(validate(&honest, &big).is_ok());
+        let mut twice = big.clone();
+        twice.as_array_mut().unwrap().push(Json::Float(7.0));
+        assert_eq!(describe(&validate(&honest, &twice).unwrap_err()), "items must be unique");
+
+        // Patterns share one allowance of steps.
+        let many = Json::Arr((0..3000).map(|_| Json::Str("a".repeat(400))).collect());
+        let costly = j(r#"{"items":{"pattern":"^(a|aa|aaa|aaaa|a{5}|a{6}|a{7}|a{8}|a{9}|a{10}|a{11}|a{12})*$"}}"#);
+        assert!(validate(&costly, &many).unwrap_err().iter().any(|v| v.keyword == "budget" || v.keyword == "pattern"));
+        let cheap = j(r#"{"items":{"pattern":"^a+$"},"patternProperties":{"^x":{"type":"array"}}}"#);
+        assert!(validate(&cheap, &many).is_ok());
+    }
+
+    #[test]
+    fn long_values_are_described_briefly() {
+        let long = Json::Arr((0..100_000).map(Json::Int).collect());
+        let text = brief(&long);
+        assert!(text.starts_with("[0,1,2,3,") && text.ends_with('…') && text.chars().count() == 61, "{text}");
+        assert_eq!(brief(&j(r#"{"a":[1,"x",null],"b":2.5}"#)), r#"{"a":[1,"x",null],"b":2.5}"#);
+        assert_eq!(brief(&Json::Str("é".repeat(500))).chars().count(), 61);
+    }
+
+    #[test]
+    fn dereference_is_bounded() {
+        // Every definition uses the one below ten times: 10^9 copies.
+        let mut defs = Map::new();
+        defs.insert("d0", j(r#"{"type":"integer"}"#));
+        for i in 1..=9 {
+            let below = crate::obj! { "$ref" => format!("#/$defs/d{}", i - 1) };
+            defs.insert(format!("d{i}"), crate::obj! { "prefixItems" => Json::Arr(vec![below; 10]) });
+        }
+        let schema = crate::obj! { "$defs" => Json::Obj(defs), "$ref" => "#/$defs/d9" };
+        assert!(dereference(&schema).unwrap_err().contains("more than 200000 values"));
+        // Four levels are ten thousand copies, which is allowed.
+        let small = crate::obj! { "$defs" => schema["$defs"].clone(), "$ref" => "#/$defs/d4" };
+        assert!(dereference(&small).is_ok());
+        // Depth has a limit of its own.
+        let mut deep = j("{}");
+        for _ in 0..300 {
+            deep = crate::obj! { "items" => deep };
+        }
+        assert!(dereference(&deep).unwrap_err().contains("nested too deeply"));
     }
 
     #[test]

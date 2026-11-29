@@ -6,9 +6,9 @@
 //! external crates. They have not been audited or hardened against side
 //! channels beyond constant-time comparison; if you can depend on crates,
 //! replace this module with `sha2`, `hmac`, `argon2` and `getrandom`.
+//! Random bytes always come from the operating system's generator.
 
 use crate::json::Json;
-use std::io::Read;
 
 // ---------------------------------------------------------------- SHA-256
 
@@ -231,48 +231,123 @@ pub fn verify_password(password: &str, encoded: &str) -> bool {
 
 /// Cryptographically secure random bytes from the operating system.
 ///
-/// On Unix this reads `/dev/urandom`. Elsewhere, and if that read fails, it
-/// falls back to hashing process-local entropy (the randomly seeded hasher
-/// of the standard library, clocks and a counter); that fallback is weaker
-/// and is the first thing to replace with `getrandom` when crates are
-/// available.
+/// Every platform is asked through its own interface: `getrandom` on Linux
+/// and Android, `getentropy` on Apple systems, `ProcessPrng` on Windows,
+/// and `/dev/urandom` on other Unix systems and wherever the first choice
+/// is not available. There is no weaker fallback.
+///
+/// # Panics
+///
+/// If the operating system gives no random bytes. Keys, salts and ids made
+/// from anything else would only look random, so the caller is stopped
+/// instead. Use [`try_random_bytes`] to handle the failure.
 pub fn random_bytes(count: usize) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        if let Ok(mut device) = std::fs::File::open("/dev/urandom") {
-            let mut buffer = vec![0u8; count];
-            if device.read_exact(&mut buffer).is_ok() {
-                return buffer;
-            }
-        }
+    match try_random_bytes(count) {
+        Ok(bytes) => bytes,
+        Err(e) => panic!("the operating system's random generator is not available: {e}"),
     }
-    fallback_random(count)
 }
 
-fn fallback_random(count: usize) -> Vec<u8> {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
+/// As [`random_bytes`], reporting a failure of the system's generator
+/// instead of panicking.
+pub fn try_random_bytes(count: usize) -> std::io::Result<Vec<u8>> {
+    let mut buffer = vec![0u8; count];
+    os_random::fill(&mut buffer)?;
+    Ok(buffer)
+}
 
-    let mut out = Vec::with_capacity(count);
-    while out.len() < count {
-        let mut seed = Sha256::new();
-        for _ in 0..4 {
-            // Each RandomState carries fresh keys derived from OS entropy.
-            let mut hasher = RandomState::new().build_hasher();
-            hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-            seed.update(&hasher.finish().to_le_bytes());
-        }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        seed.update(&now.as_nanos().to_le_bytes());
-        seed.update(&(std::process::id() as u64).to_le_bytes());
-        seed.update(&(&out as *const Vec<u8> as usize).to_le_bytes());
-        let block = seed.finish();
-        let take = (count - out.len()).min(32);
-        out.extend_from_slice(&block[..take]);
+/// The system's random generator, declared by hand because this workspace
+/// builds without external crates.
+mod os_random {
+    use std::io;
+
+    #[cfg(unix)]
+    fn from_device(buffer: &mut [u8]) -> io::Result<()> {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")?.read_exact(buffer)
     }
-    out
+
+    /// Linux and Android: the `getrandom` system call through the C
+    /// library. It needs no file descriptor and no `/dev`, and it waits
+    /// until the kernel's generator has been seeded. The function is looked
+    /// up at run time, so the program still starts where the C library is
+    /// older than the call (glibc before 2.25); there, and on kernels
+    /// before 3.17, `/dev/urandom` is read instead.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn fill(buffer: &mut [u8]) -> io::Result<()> {
+        use std::ffi::{c_char, c_uint, c_void};
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        type GetRandom = unsafe extern "C" fn(*mut c_void, usize, c_uint) -> isize;
+        // The default handle: search the libraries the program is linked to.
+        let handle: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `dlsym` is given a valid handle and a NUL-terminated name.
+        let symbol = unsafe { dlsym(handle, c"getrandom".as_ptr()) };
+        if !symbol.is_null() {
+            // SAFETY: the C library's `getrandom` has this signature.
+            let getrandom: GetRandom = unsafe { std::mem::transmute::<*mut c_void, GetRandom>(symbol) };
+            let mut filled = 0;
+            while filled < buffer.len() {
+                let rest = &mut buffer[filled..];
+                // SAFETY: the pointer and the length describe `rest`.
+                let got = unsafe { getrandom(rest.as_mut_ptr().cast(), rest.len(), 0) };
+                if got <= 0 {
+                    // Not supported by the kernel, or interrupted.
+                    break;
+                }
+                filled += got as usize;
+            }
+            if filled == buffer.len() {
+                return Ok(());
+            }
+        }
+        from_device(buffer)
+    }
+
+    /// macOS and its siblings: `getentropy`, at most 256 bytes per call.
+    #[cfg(target_vendor = "apple")]
+    pub fn fill(buffer: &mut [u8]) -> io::Result<()> {
+        use std::ffi::{c_int, c_void};
+        extern "C" {
+            fn getentropy(buffer: *mut c_void, length: usize) -> c_int;
+        }
+        for chunk in buffer.chunks_mut(256) {
+            // SAFETY: the pointer and the length describe `chunk`.
+            if unsafe { getentropy(chunk.as_mut_ptr().cast(), chunk.len()) } != 0 {
+                return from_device(buffer);
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))))]
+    pub fn fill(buffer: &mut [u8]) -> io::Result<()> {
+        from_device(buffer)
+    }
+
+    /// Windows: `ProcessPrng`, the generator behind `BCryptGenRandom` and
+    /// the one the Rust standard library seeds its hash maps from. It is
+    /// part of Windows 10 and later and cannot fail there.
+    #[cfg(windows)]
+    pub fn fill(buffer: &mut [u8]) -> io::Result<()> {
+        // BOOL ProcessPrng(PBYTE pbData, SIZE_T cbData);
+        #[link(name = "bcryptprimitives", kind = "raw-dylib")]
+        extern "system" {
+            fn ProcessPrng(pbdata: *mut u8, cbdata: usize) -> i32;
+        }
+        // SAFETY: the pointer and the length describe `buffer`.
+        if unsafe { ProcessPrng(buffer.as_mut_ptr(), buffer.len()) } != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::other("ProcessPrng failed"))
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub fn fill(_buffer: &mut [u8]) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no random generator is known for this platform"))
+    }
 }
 
 /// A random (version 4) UUID in canonical hyphenated form.
@@ -342,8 +417,10 @@ fn b64_encode(data: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
     out
 }
 
-fn b64_decode(text: &str, alphabet: &[u8; 64]) -> Option<Vec<u8>> {
-    let trimmed = text.trim_end_matches('=');
+/// Decodes base64. With `strict`, only the one canonical spelling without
+/// padding is accepted: no `=`, and no stray bits in the last character.
+fn b64_decode(text: &str, alphabet: &[u8; 64], strict: bool) -> Option<Vec<u8>> {
+    let trimmed = if strict { text } else { text.trim_end_matches('=') };
     if trimmed.len() % 4 == 1 {
         return None;
     }
@@ -360,6 +437,9 @@ fn b64_decode(text: &str, alphabet: &[u8; 64]) -> Option<Vec<u8>> {
             acc &= (1 << bits) - 1;
         }
     }
+    if strict && acc != 0 {
+        return None;
+    }
     Some(out)
 }
 
@@ -368,15 +448,18 @@ pub fn base64_encode(data: &[u8]) -> String {
 }
 
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    b64_decode(text, B64_STD)
+    b64_decode(text, B64_STD, false)
 }
 
 pub fn base64url_encode(data: &[u8]) -> String {
     b64_encode(data, B64_URL, false)
 }
 
+/// Decodes unpadded base64url as [`base64url_encode`] writes it. Padding
+/// and non-canonical final characters are refused, so that a token has
+/// exactly one spelling.
 pub fn base64url_decode(text: &str) -> Option<Vec<u8>> {
-    b64_decode(text, B64_URL)
+    b64_decode(text, B64_URL, true)
 }
 
 // -------------------------------------------------------------------- JWT
@@ -496,6 +579,49 @@ mod tests {
     }
 
     #[test]
+    fn base64url_has_one_spelling() {
+        assert_eq!(base64url_decode("Zg").unwrap(), b"f");
+        assert_eq!(base64url_decode("Zm8").unwrap(), b"fo");
+        assert_eq!(base64url_decode("").unwrap(), b"");
+        // Padding, the other alphabet, and spare bits in the last character
+        // would all decode to the same bytes.
+        for other in ["Zg==", "Zg=", "Zm8=", "Zh", "Zm9", "+_8", "-/8", "Zg ", " Zg", "Z"] {
+            assert!(base64url_decode(other).is_none(), "{other:?}");
+        }
+        for length in 0..40 {
+            let bytes = random_bytes(length);
+            assert_eq!(base64url_decode(&base64url_encode(&bytes)).unwrap(), bytes);
+        }
+        // A token with a respelled signature is not the same token.
+        let token = jwt_sign(&crate::obj! { "sub" => "ada" }, b"secret");
+        assert!(jwt_verify(&token, b"secret").is_ok());
+        assert!(jwt_verify(&format!("{token}="), b"secret").is_err());
+        let (rest, last) = token.split_at(token.len() - 1);
+        let position = B64_URL.iter().position(|c| *c == last.as_bytes()[0]).unwrap();
+        // A 32-byte signature ends in a character that carries two bits of
+        // padding; setting them changes the spelling but not the bytes.
+        assert_eq!(position % 4, 0);
+        let respelled = format!("{rest}{}", B64_URL[position + 1] as char);
+        assert!(jwt_verify(&respelled, b"secret").is_err());
+    }
+
+    #[test]
+    fn random_bytes_come_from_the_system() {
+        assert_eq!(random_bytes(0).len(), 0);
+        // More than one `getentropy` call's worth.
+        let large = try_random_bytes(1000).unwrap();
+        assert_eq!(large.len(), 1000);
+        assert!(large.iter().any(|b| *b != 0) && large[..500] != large[500..]);
+        assert_ne!(random_bytes(16), random_bytes(16));
+        // Every byte value turns up in 64 KiB of honest output.
+        let mut seen = [false; 256];
+        for byte in random_bytes(1 << 16) {
+            seen[byte as usize] = true;
+        }
+        assert!(seen.iter().all(|s| *s));
+    }
+
+    #[test]
     fn uuids() {
         let id = uuid4();
         assert_eq!(id.len(), 36);
@@ -511,8 +637,6 @@ mod tests {
         assert!(early < late, "version 7 ids sort by time");
         assert_eq!(early.as_bytes()[14], b'7');
         assert_eq!(normalize_uuid(&early).as_deref(), Some(early.as_str()));
-        assert_eq!(fallback_random(40).len(), 40);
-        assert_ne!(fallback_random(16), fallback_random(16));
     }
 
     #[test]

@@ -17,6 +17,29 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
                                        object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
+/// A picture shown on its own may style itself and nothing more.
+const IMAGE_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+
+/// The policy a file of the interface is sent with. Pages get the page
+/// policy. So do scripts: one that runs as a worker (the service worker
+/// does) is governed by the policy it was delivered with, and it has to
+/// fetch the interface's files. Everything else is left to the HTTP layer,
+/// which sends a policy that allows nothing.
+fn security_policy(path: &str) -> Option<&'static str> {
+    match path.rsplit('.').next().unwrap_or_default() {
+        "html" | "js" | "mjs" => Some(CONTENT_SECURITY_POLICY),
+        "svg" => Some(IMAGE_SECURITY_POLICY),
+        _ => None,
+    }
+}
+
+/// True for a relative path made of plain names. A backslash or a colon
+/// means something else to the file system on Windows (another separator,
+/// a drive, a stream), and `--ui-dir` joins the path to a directory.
+fn is_plain(path: &str) -> bool {
+    path.split('/').all(|name| !name.is_empty() && name != "." && name != ".." && !name.contains(['\\', ':', '\0']))
+}
+
 fn content_type(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or_default() {
         "html" => "text/html; charset=utf-8",
@@ -113,13 +136,18 @@ pub fn service_worker(app: &App, req: &Request) -> Result<Response, ApiError> {
     if req.header("if-none-match") == Some(etag.as_str()) {
         return Ok(Response::bytes(304, content_type("sw.js"), Vec::new()).header("etag", etag));
     }
-    Ok(Response::bytes(200, content_type("sw.js"), body).header("etag", etag).header("cache-control", "no-cache"))
+    Ok(Response::bytes(200, content_type("sw.js"), body)
+        .header("etag", etag)
+        .header("cache-control", "no-cache")
+        .header("content-security-policy", CONTENT_SECURITY_POLICY))
 }
 
 pub fn serve(app: &App, path: &str, req: &Request) -> Result<Response, ApiError> {
     let missing = || ApiError::not_found("Not Found");
+    if !is_plain(path) {
+        return Err(missing());
+    }
     let bytes: Cow<'static, [u8]> = match &app.config.ui_dir {
-        // The HTTP layer has already refused paths containing "..".
         Some(dir) => Cow::Owned(std::fs::read(dir.join(path)).map_err(|_| missing())?),
         None => Cow::Borrowed(embedded(path).ok_or_else(missing)?),
     };
@@ -132,8 +160,45 @@ pub fn serve(app: &App, path: &str, req: &Request) -> Result<Response, ApiError>
         // Always revalidate: a new server version must not run with a
         // stale script.
         .header("cache-control", "no-cache");
-    if path.ends_with(".html") {
-        response = response.header("content-security-policy", CONTENT_SECURITY_POLICY);
+    if let Some(policy) = security_policy(path) {
+        response = response.header("content-security-policy", policy);
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_paths_are_plain_relative_names() {
+        for good in ["index.html", "js/app.js", "icons/icon-192.png", "a b/c.d"] {
+            assert!(is_plain(good), "{good}");
+        }
+        for bad in [
+            "",
+            "/etc/passwd",
+            "js//app.js",
+            "js/",
+            "../secret.key",
+            "js/../../secret.key",
+            "./index.html",
+            "C:/Windows/win.ini",
+            "C:secret.key",
+            "..\\secret.key",
+            "js\\..\\..\\secret.key",
+            "index.html:stream",
+            "a\0b",
+        ] {
+            assert!(!is_plain(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn scripts_and_pages_carry_the_page_policy() {
+        assert_eq!(security_policy("index.html"), Some(CONTENT_SECURITY_POLICY));
+        assert_eq!(security_policy("js/app.js"), Some(CONTENT_SECURITY_POLICY));
+        assert_eq!(security_policy("favicon.svg"), Some(IMAGE_SECURITY_POLICY));
+        assert_eq!(security_policy("css/app.css"), None);
+    }
 }

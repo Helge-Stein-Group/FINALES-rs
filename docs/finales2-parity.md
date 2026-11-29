@@ -88,6 +88,11 @@ and `GET /docs` answers, because existing clients rely on each of these.
     tenants whose requests people answer in the web interface, with a form
     or with a process of the tenant's own. To other tenants they are
     tenants like any other.
+19. **Requests are read strictly and within limits.** A request that two
+    HTTP implementations could frame differently (`Content-Length` with
+    `Transfer-Encoding`, bare line feeds, folded headers, `%2F` in the path)
+    is refused with 400; slow requests end with 408, and one address gets
+    at most 64 connections. FINALES2 leaves all of this to uvicorn.
 
 ## The reference tenant
 
