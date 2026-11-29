@@ -2,6 +2,7 @@
 //! notes, the work of human tenants, run records and replay, the NOMAD
 //! export, and branding.
 
+use crate::access;
 use crate::api::{admin, body, flag, ok, optional_body, request_row, tenant_names, text_param, uuid, Reply};
 use crate::app::App;
 use crate::blobs::Stored;
@@ -727,17 +728,25 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
         })(),
 
         // ---- attachments and notes
-        ("POST", ["v1", "attachments"]) => upload(app, req, user),
-        ("GET", ["v1", "attachments", id, "content"]) => download(app, req, id),
-        ("GET", ["v1", "attachments", id]) => app
-            .lock()
-            .attachments
-            .get(id)
-            .map(|a| a.to_json())
-            .ok_or_else(|| ApiError::not_found("there is no such attachment"))
+        ("POST", ["v1", "attachments"]) => {
+            access::check_attach_query(app, req, user).and_then(|()| upload(app, req, user))
+        }
+        ("GET", ["v1", "attachments", id, "content"]) => {
+            access::check_read_attachment(app, user, id).and_then(|()| download(app, req, id))
+        }
+        ("GET", ["v1", "attachments", id]) => access::check_read_attachment(app, user, id)
+            .and_then(|()| {
+                app.lock()
+                    .attachments
+                    .get(id)
+                    .map(|a| a.to_json())
+                    .ok_or_else(|| ApiError::not_found("there is no such attachment"))
+            })
             .and_then(ok),
         // Large files: begin, send chunks at increasing offsets, finish.
-        ("POST", ["v1", "uploads"]) => begin_upload(app, req, user),
+        ("POST", ["v1", "uploads"]) => {
+            access::check_attach_body(app, req, user).and_then(|()| begin_upload(app, req, user))
+        }
         ("GET", ["v1", "uploads", id]) => {
             own_upload(app, id, user).and_then(|(offset, meta)| ok(upload_json(id, offset, &meta)))
         }
@@ -806,7 +815,8 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
                 return ok(obj! { "notes" => Json::Arr(notes), "attachments" => Json::Arr(loose) });
             }
             let (kind, id) = target(req)?;
-            ok(record::journal(&db, &kind, &id))
+            access::check_journal(&db, user, &kind, &id)?;
+            ok(record::journal_for(&db, &kind, &id, Some(user)))
         })(),
         ("POST", ["v1", "notes"]) => (|| {
             let value = body(req)?;
@@ -827,6 +837,7 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
                 created_at: now.clone(),
             };
             app.transact(|db| {
+                access::check_attach(db, user, &note.target_kind, &note.target_id)?;
                 db.notes.put(note.clone());
                 Ok(())
             })?;
@@ -1120,14 +1131,16 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
         // ---- records and replay
         ("GET", ["v1", "instances", key, "record"]) => (|| {
             let db = app.lock();
+            access::check_read_instance(&db, user, key)?;
             let found = record::instance_record(&db, key, Some(user))
                 .ok_or_else(|| ApiError::not_found("there is no such process instance"))?;
             Ok(Response::bytes(200, "application/json", found.to_pretty().into_bytes())
                 .header("content-disposition", format!("attachment; filename=\"{key}.record.json\""))
                 .header("cache-control", "no-store"))
         })(),
-        ("GET", ["v1", "instances", key, "replays"]) => {
+        ("GET", ["v1", "instances", key, "replays"]) => (|| {
             let db = app.lock();
+            access::check_read_instance(&db, user, key)?;
             let of_this: Vec<Json> = db
                 .replays
                 .iter()
@@ -1137,7 +1150,7 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
             let this =
                 db.replays.get(key).map(|r| obj! { "source" => r.source, "root" => r.root, "outcome" => r.outcome });
             ok(obj! { "replays" => Json::Arr(of_this), "replay_of" => this })
-        }
+        })(),
         ("POST", ["v1", "instances", key, "replay"]) => {
             app.transact(|db| process::replay_instance(db, settings, key, user)).and_then(ok)
         }
@@ -1158,6 +1171,7 @@ pub fn route(app: &App, req: &HttpRequest, user: &User, method: &str, segments: 
                 admin(user)?;
             }
             let mut db = app.lock();
+            access::check_export(&db, user, &scope.instances, &scope.requests)?;
             // The export names elements by what the models call them.
             let keys: Vec<String> = db.definitions.iter().map(|d| d.key.clone()).collect();
             for key in keys {

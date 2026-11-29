@@ -16,13 +16,29 @@ const MAX_DEPTH: usize = 16;
 
 /// Notes and files attached to `(kind, id)`.
 pub fn journal(db: &Db, kind: &str, id: &str) -> Json {
+    journal_for(db, kind, id, None)
+}
+
+/// [`journal`] as `viewer` may see it: what is attached to nothing
+/// (`none`) is shown to its author and to administrators only. Whether
+/// the viewer may see the target itself is for the caller to check.
+pub fn journal_for(db: &Db, kind: &str, id: &str, viewer: Option<&User>) -> Json {
+    let loose = kind == "none";
+    let own = |author: &str| match viewer {
+        Some(user) if loose => user.is_admin() || author == user.username,
+        _ => true,
+    };
     let files = |kind: &str, id: &str| -> Vec<Json> {
-        db.attachments.iter().filter(|a| a.target_kind == kind && a.target_id == id).map(|a| a.to_json()).collect()
+        db.attachments
+            .iter()
+            .filter(|a| a.target_kind == kind && a.target_id == id && (kind == "note" || own(&a.created_by)))
+            .map(|a| a.to_json())
+            .collect()
     };
     let notes: Vec<Json> = db
         .notes
         .iter()
-        .filter(|n| n.target_kind == kind && n.target_id == id)
+        .filter(|n| n.target_kind == kind && n.target_id == id && own(&n.created_by))
         .map(|n| {
             let mut row = n.to_json();
             if let Some(map) = row.as_object_mut() {
@@ -62,6 +78,11 @@ pub fn instance_record(db: &Db, key: &str, viewer: Option<&User>) -> Option<Json
 
 fn build(db: &Db, key: &str, depth: usize, viewer: Option<&User>) -> Option<Json> {
     let instance = db.instances.get(key)?;
+    // The runs of other tenants' processes are in the record only for
+    // whoever may look at them.
+    if depth > 0 && viewer.is_some_and(|user| !crate::access::may_read_instance(db, user, instance)) {
+        return None;
+    }
     let definition = db.definitions.get(&instance.definition_key);
     let history: Vec<Json> = db.audit.prefix(&format!("{key}:")).map(|a| a.to_json()).collect();
 

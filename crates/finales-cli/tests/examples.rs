@@ -375,8 +375,15 @@ fn a_campaign_runs_through_labs_that_serve_it_with_their_own_processes() {
     // Someone who could not have accepted an offer gets the record with
     // the accepted one only: what the others asked stays between them and
     // whoever asked.
+    // (Lena, whose lab served one request of the campaign, does not get
+    // the campaign's record at all; a modeler may read every run.)
+    assert!(lena.download(&format!("/api/v1/instances/{campaign}/record"), &[]).is_err());
+    admin
+        .post("/api/v1/users", &obj! { "username" => "mia", "password" => PASSWORD, "usergroups" => vec!["modeler"] })
+        .unwrap();
+    let mia = lab.as_user("mia");
     let theirs =
-        Json::parse_bytes(&lena.download(&format!("/api/v1/instances/{campaign}/record"), &[]).unwrap()).unwrap();
+        Json::parse_bytes(&mia.download(&format!("/api/v1/instances/{campaign}/record"), &[]).unwrap()).unwrap();
     let seen: Vec<&str> = theirs["requests"]
         .as_array()
         .unwrap()

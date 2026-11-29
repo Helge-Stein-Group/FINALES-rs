@@ -88,6 +88,16 @@ and `GET /docs` answers, because existing clients rely on each of these.
     tenants whose requests people answer in the web interface, with a form
     or with a process of the tenant's own. To other tenants they are
     tenants like any other.
+19. **Requests and results are posted as a registered tenant.** FINALES2
+    accepts any `tenant_uuid`. Here it must be a registered, active tenant
+    that the user acts for (400 if there is none, 403 if it is not theirs),
+    and a request that is with a tenant takes that tenant's result only.
+20. **Status changes are for the tenants concerned.** FINALES2 lets any
+    user change any status. Here the tenant that asked retracts, a tenant
+    that offers what is asked reserves, and a result's status is changed by
+    the tenant that posted it. See
+    [Who may do what](people-and-labs.md#who-may-do-what).
+21. **`/database_dump/{key}` needs an administrator** as well as the key.
 
 ## The reference tenant
 
