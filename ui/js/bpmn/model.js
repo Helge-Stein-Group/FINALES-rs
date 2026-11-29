@@ -286,7 +286,7 @@ export function toXml(model) {
   }
 
   push(0, `<?xml version="1.0" encoding="UTF-8"?>`);
-  push(0, `<bpmn:definitions xmlns:bpmn="${NS.bpmn}" xmlns:bpmndi="${NS.bpmndi}" xmlns:dc="${NS.dc}" xmlns:di="${NS.di}" xmlns:zeebe="${NS.zeebe}" xmlns:xsi="${NS.xsi}" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.1.0">`);
+  push(0, `<bpmn:definitions xmlns:bpmn="${NS.bpmn}" xmlns:bpmndi="${NS.bpmndi}" xmlns:dc="${NS.dc}" xmlns:di="${NS.di}" xmlns:zeebe="${NS.zeebe}" xmlns:xsi="${NS.xsi}" id="Definitions_1" targetNamespace="http://bpmn.io/schema/bpmn" exporter="finales-rs" exporterVersion="0.2.0">`);
   for (const message of messages) {
     if (message.correlationKey) {
       push(1, `<bpmn:message${attrs({ id: message.id, name: message.name })}>`, `  <bpmn:extensionElements>`,

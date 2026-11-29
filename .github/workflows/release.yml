@@ -3,7 +3,7 @@ name: Release
 # Builds the `finales` binary for Linux, macOS and Windows when a version
 # tag is pushed, and publishes the archives as a release:
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v0.2.0 && git push origin v0.2.0
 #
 # The build jobs can only read the repository. One job at the end, which
 # runs no third-party code, writes SHA256SUMS, attests where the archives

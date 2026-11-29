@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "finales-bpmn"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "finales-core",
 ]
 
 [[package]]
 name = "finales-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "finales-bpmn",
  "finales-core",
@@ -22,11 +22,11 @@ dependencies = [
 
 [[package]]
 name = "finales-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "finales-fuzz"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "finales-bpmn",
  "finales-core",
@@ -35,14 +35,14 @@ dependencies = [
 
 [[package]]
 name = "finales-schemas"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "finales-core",
 ]
 
 [[package]]
 name = "finales-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "finales-bpmn",
  "finales-core",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "finales-tenant"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "finales-core",
  "finales-schemas",

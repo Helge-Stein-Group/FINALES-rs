@@ -165,7 +165,7 @@ An image for linux/amd64 and linux/arm64 is published with every change:
 ```
 docker run -d --name finales -p 127.0.0.1:13371:13371 -v finales-data:/data \
     -e FINALES_ADMIN_PASSWORD=<at least 10 characters> \
-    ghcr.io/helge-stein-group/finales-rs:0.1
+    ghcr.io/helge-stein-group/finales-rs:0.2
 ```
 
 `podman` takes the same arguments. On the first start with an empty
@@ -185,14 +185,14 @@ it into a file and name the file instead: mount it and set
 secret as `packaging/compose.yaml` does. Either way the password is used
 once and is not passed on to the server.
 
-Name a version (`:0.1`, `:0.1.0`) rather than `:latest` for a server
+Name a version (`:0.2`, `:0.2.0`) rather than `:latest` for a server
 that people depend on, and move to a newer one deliberately. Images are
 signed; `.github/workflows/container.yml` says how to check one.
 
 | Tag | What it is |
 |---|---|
 | `latest` | the newest commit on `main` |
-| `0.1.0`, `0.1` | a tagged version, once one is tagged |
+| `0.2.0`, `0.2` | a tagged version |
 | `sha-<commit>` | one particular commit |
 
 `packaging/compose.yaml` is the same as a Compose file, with a read-only
@@ -204,7 +204,7 @@ passed to `finales`. Commands that open the store themselves (`db …`,
 
 ```
 docker stop finales
-docker run --rm -it -v finales-data:/data ghcr.io/helge-stein-group/finales-rs:0.1 db add user lena --usergroup lab
+docker run --rm -it -v finales-data:/data ghcr.io/helge-stein-group/finales-rs:0.2 db add user lena --usergroup lab
 docker start finales
 ```
 

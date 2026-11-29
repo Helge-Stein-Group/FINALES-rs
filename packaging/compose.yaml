@@ -16,8 +16,8 @@
 services:
   finales:
     # `latest` follows the main branch. For a server that people depend
-    # on, name a released version instead, e.g. finales-rs:0.1 or
-    # finales-rs:0.1.0 (the tags are listed in docs/clients.md), and move
+    # on, name a released version instead, e.g. finales-rs:0.2 or
+    # finales-rs:0.2.0 (the tags are listed in docs/clients.md), and move
     # to a newer one deliberately.
     image: ghcr.io/helge-stein-group/finales-rs:latest
     restart: unless-stopped

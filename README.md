@@ -104,7 +104,7 @@ As a container (Docker or Podman; see `docs/clients.md`):
 ```
 docker run -d -p 127.0.0.1:13371:13371 -v finales-data:/data \
     -e FINALES_ADMIN_PASSWORD=<at least 10 characters> \
-    ghcr.io/helge-stein-group/finales-rs:0.1
+    ghcr.io/helge-stein-group/finales-rs:0.2
 ```
 
 Or with the binary:
