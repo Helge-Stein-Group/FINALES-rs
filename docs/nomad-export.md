@@ -27,9 +27,10 @@ Yes, twice.
 1. **As raw files**, complete and unabridged: the record of every run
    (`instances/*.record.json`, see [Records and replay](records-and-replay.md)), the process
    models as BPMN 2.0, the forms as form-js JSON, the capability schemas,
-   and every attached photo, voice memo and file. With these and
-   finales-rs the runs can be shown and replayed again. This part does not
-   depend on NOMAD understanding anything.
+   and the attached photos, voice memos and files, up to a size (see
+   [Large files](#large-files)). With these and finales-rs the runs can
+   be shown and replayed again. This part does not depend on NOMAD
+   understanding anything.
 2. **As entries** NOMAD can search and link: requests, results, process
    instances, tasks, notes and process versions, typed by a schema that
    travels in the same upload. Parameters and result data are typed
@@ -41,6 +42,47 @@ Yes, twice.
 Where typing is not possible (see below), the value is still there as
 JSON text, and `finales-export.json` lists each such case under `remarks`.
 Nothing is left out without being named.
+
+## Large files
+
+An export is one ZIP file that the server puts together in memory, so it
+does not take files of any size:
+
+| Limit | Default |
+|---|---|
+| One attachment | 256 MiB |
+| The whole archive | 1 GiB |
+
+An attachment above the first limit is not copied into the export.
+Attachments are copied in until the archive would pass the second; the
+ones after that are not. The entries, records, models, forms and schemas
+are always complete.
+
+Nobody has to guess what is missing. `finales-export.json` has
+`"complete": false` and lists each file that was left out under
+`omitted`, with its attachment id, file name, size, SHA-256, what it
+belongs to and the reason (`not included: too large …` or `not included:
+the archive is full …`). The same list is at the end of the `README.md`
+in the ZIP.
+
+Such a file is still on the server. Fetch it by its id and add it to the
+NOMAD upload yourself:
+
+```python
+client.download_file(attachment_id, "map_17.h5")     # checked against the SHA-256
+```
+
+```rust
+client.download_file(attachment_id, Path::new("map_17.h5"))?;
+```
+
+or `GET /api/v1/attachments/<id>/content`, which serves ranges (see
+[Fast and large data](transport.md)).
+
+The limits are the server settings `export_max_file_bytes` and
+`export_max_total_bytes`. An archive cannot hold more than 4 GiB in any
+case. The server builds one export at a time; a second request waits for
+the first.
 
 ## What is in the ZIP
 
@@ -57,8 +99,8 @@ processes/<id>.v<n>.bpmn             the process model
 processes/<id>.v<n>.archive.json     an entry that points to it
 forms/<id>.form.json                 the forms (when exporting everything)
 capabilities/<quantity>__<method>.schema.json
-attachments/<id>/<file name>         photos, voice memos, files
-finales-export.json                  what was exported, and the remarks
+attachments/<id>/<file name>         photos, voice memos, files (see Large files)
+finales-export.json                  what was exported, what was left out, and the remarks
 README.md                            this, in short, and how to upload
 ```
 
@@ -137,7 +179,8 @@ tell.
 4. **Datetimes parse.** Times are written like
    `2026-12-02T09:00:00.000000+00:00`.
 5. **Raw files are all there**, including `instances/*.record.json` and
-   `attachments/`.
+   `attachments/`, except what `finales-export.json` lists under
+   `omitted`.
 
 Things that are deliberately simple for now and may want refining once it
 runs against NOMAD: the schema is a JSON schema package in the upload, not

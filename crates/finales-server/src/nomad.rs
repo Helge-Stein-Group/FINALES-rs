@@ -14,8 +14,18 @@
 //!   the attachments, and for every instance its complete record
 //!   (`*.record.json`, see [`crate::record`]).
 //!
-//! Nothing is left out: whatever has no typed place in NOMAD's data model
-//! is still in the upload as JSON, referenced from an entry.
+//! Nothing is left out silently: whatever has no typed place in NOMAD's
+//! data model is still in the upload as JSON, referenced from an entry.
+//! Attachments are the one exception, because an archive is built in
+//! memory: a file above [`Limits::max_file_bytes`], and any file once the
+//! archive holds [`Limits::max_total_bytes`], is not copied. Each such file
+//! is named, with its size and SHA-256, in `finales-export.json` and in
+//! the README of the upload.
+//!
+//! An export is made in two steps, so that the store is not locked while
+//! files are read: [`prepare`] writes the entries from the rows of the
+//! store and notes which files belong to them; [`Prepared::finish`] then
+//! reads those files and needs the store no more.
 //!
 //! The formats follow NOMAD's documentation (YAML schema packages, archive
 //! files, custom workflows). This module has not been run against a NOMAD
@@ -35,6 +45,30 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const SCHEMA_FILE: &str = "finales.schema.archive.json";
 const ENTRY_DATA: &str = "nomad.datamodel.data.EntryData";
 const TASK_REFERENCE: &str = "nomad.datamodel.metainfo.workflow.TaskReference";
+
+/// How much of the attachments an export takes along.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// A larger attachment is left out and listed.
+    pub max_file_bytes: u64,
+    /// Attachments are added until the archive holds this much. Must stay
+    /// well below the 4 GiB an archive can hold at all.
+    pub max_total_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { max_file_bytes: 256 * 1024 * 1024, max_total_bytes: 1024 * 1024 * 1024 }
+    }
+}
+
+/// An attachment that is to be copied into the archive.
+struct Pending {
+    path: String,
+    sha256: String,
+    id: String,
+    filename: String,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Scope {
@@ -546,6 +580,14 @@ fn status_log(entries: &[StatusEntry]) -> Json {
 struct Bundle<'a> {
     db: &'a Db,
     blobs: &'a Blobs,
+    limits: Limits,
+    /// Bytes written to the archive so far, and bytes of the attachments
+    /// that are yet to be copied into it.
+    written: u64,
+    planned: u64,
+    pending: Vec<Pending>,
+    /// Attachments that are not copied, with the reason.
+    omitted: Vec<Json>,
     zip: ZipWriter,
     package: Package,
     counts: BTreeMap<&'static str, usize>,
@@ -557,6 +599,7 @@ struct Bundle<'a> {
 
 impl Bundle<'_> {
     fn file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.written += bytes.len() as u64;
         self.zip.add(path, bytes)
     }
 
@@ -579,24 +622,59 @@ impl Bundle<'_> {
         self.file(path, entry.to_pretty().as_bytes())
     }
 
-    /// Copies the attachments of `(kind, id)` into the upload and returns
-    /// their paths.
+    /// Notes the attachments of `(kind, id)` for copying into the upload
+    /// and returns their paths. Nothing is read here: the store is locked.
+    /// What is too large, or would make the archive too large, is listed
+    /// as left out instead.
     fn attachments(&mut self, kind: &str, id: &str) -> Result<Vec<String>, String> {
         let db = self.db;
         let mut paths = Vec::new();
         for attachment in db.attachments.iter().filter(|a| a.target_kind == kind && a.target_id == id) {
             let path = format!("attachments/{}/{}", attachment.id, safe_file_name(&attachment.filename));
-            match self.blobs.get(&attachment.sha256) {
-                Some(bytes) => {
-                    self.file(&path, &bytes)?;
-                    *self.counts.entry("attachments").or_default() += 1;
-                    paths.push(path);
-                }
-                None => self.notes.push(format!(
+            if self.pending.iter().any(|p| p.path == path) {
+                paths.push(path);
+                continue;
+            }
+            let Some(size) = self.blobs.size(&attachment.sha256) else {
+                self.notes.push(format!(
                     "The file of attachment {} ({}) is missing from the store.",
                     attachment.id, attachment.filename
-                )),
+                ));
+                continue;
+            };
+            let reason = if size > self.limits.max_file_bytes {
+                Some(format!(
+                    "not included: too large (an export takes files of up to {})",
+                    amount(self.limits.max_file_bytes)
+                ))
+            } else if self.written + self.planned + size > self.limits.max_total_bytes {
+                Some(format!(
+                    "not included: the archive is full (an export holds up to {})",
+                    amount(self.limits.max_total_bytes)
+                ))
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                if !self.omitted.iter().any(|o| o.str_at("id") == Some(attachment.id.as_str())) {
+                    self.omitted.push(obj! {
+                        "id" => attachment.id, "filename" => attachment.filename, "size" => size,
+                        "sha256" => attachment.sha256, "content_type" => attachment.content_type,
+                        "about_kind" => attachment.target_kind, "about_id" => attachment.target_id,
+                        "reason" => reason,
+                    });
+                }
+                continue;
             }
+            self.planned += size;
+            self.pending.push(Pending {
+                path: path.clone(),
+                sha256: attachment.sha256.clone(),
+                id: attachment.id.clone(),
+                filename: attachment.filename.clone(),
+            });
+            *self.counts.entry("attachments").or_default() += 1;
+            paths.push(path);
         }
         Ok(paths)
     }
@@ -947,7 +1025,11 @@ This folder is one NOMAD upload, written by finales-rs.
   replays a run from it, and it holds everything in this export once more,
   unabridged.
 - `finales-export.json` says what was exported and lists anything that
-  could only be exported as text.
+  could only be exported as text. Under `omitted` it names every attachment
+  that is not in this folder because it is too large for an export, with
+  its id, size and SHA-256. Such a file is still on the FINALES server:
+  fetch it with `download_file` of the client library, or from
+  `/api/v1/attachments/<id>/content`.
 
 ## Uploading
 
@@ -966,8 +1048,118 @@ unpublished until you have looked at it: publishing in NOMAD cannot be undone.
 If NOMAD rejects the schema because of a unit, export again without units.
 "#;
 
-/// Builds the upload for `scope`.
+/// `300 MiB`, `1.5 GiB`.
+pub(crate) fn amount(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    let value = bytes as f64;
+    let (number, unit) = if value >= 1024.0 * MIB {
+        (value / (1024.0 * MIB), "GiB")
+    } else if value >= MIB {
+        (value / MIB, "MiB")
+    } else if value >= 1024.0 {
+        (value / 1024.0, "KiB")
+    } else {
+        return format!("{bytes} bytes");
+    };
+    let text = format!("{number:.1}");
+    format!("{} {unit}", text.strip_suffix(".0").unwrap_or(&text))
+}
+
+/// An export whose entries are written; the attachments are yet to be
+/// copied in. Holds nothing of the store.
+pub struct Prepared {
+    zip: ZipWriter,
+    pending: Vec<Pending>,
+    omitted: Vec<Json>,
+    counts: BTreeMap<&'static str, usize>,
+    notes: Vec<String>,
+    limits: Limits,
+    units: bool,
+    now: Timestamp,
+}
+
+impl Prepared {
+    /// Attachments that will not be in the archive, as listed in it.
+    pub fn omitted(&self) -> &[Json] {
+        &self.omitted
+    }
+
+    /// Copies the attachments in and closes the archive. Reads files, one
+    /// at a time and none above the limit: call it without the store
+    /// locked.
+    pub fn finish(self, blobs: &Blobs) -> Result<Vec<u8>, String> {
+        let Prepared { mut zip, pending, omitted, mut counts, mut notes, limits, units, now } = self;
+        for file in pending {
+            // Looked at again: the size is that of the file itself.
+            let fits = blobs.size(&file.sha256).is_some_and(|size| size <= limits.max_file_bytes);
+            match fits.then(|| blobs.get(&file.sha256)).flatten() {
+                Some(bytes) => zip.add(&file.path, &bytes)?,
+                None => {
+                    if let Some(count) = counts.get_mut("attachments") {
+                        *count = count.saturating_sub(1);
+                    }
+                    notes.push(format!(
+                        "The file of attachment {} ({}) was removed while the export was made; {} is missing.",
+                        file.id, file.filename, file.path
+                    ));
+                }
+            }
+        }
+        let mut readme = README.to_string();
+        if !omitted.is_empty() {
+            readme.push_str(NOT_INCLUDED);
+            for file in &omitted {
+                let size = amount(file["size"].as_i64().unwrap_or(0) as u64);
+                let text = |key: &str| file.str_at(key).unwrap_or_default();
+                readme.push_str(&format!(
+                    "- `{}` ({size}, attachment `{}`, SHA-256 `{}`): {}\n",
+                    safe_file_name(text("filename")),
+                    text("id"),
+                    text("sha256"),
+                    text("reason"),
+                ));
+                notes.push(format!("Attachment {} ({}, {size}) is {}.", text("id"), text("filename"), text("reason")));
+            }
+            counts.insert("attachments not included", omitted.len());
+        }
+        let summary = obj! {
+            "format" => "finales-nomad-export/1",
+            "software" => concat!("finales-rs ", env!("CARGO_PKG_VERSION")),
+            "exported_at" => now.to_rfc3339(),
+            "units" => units,
+            "entries" => Json::Obj(counts.iter().map(|(kind, count)| (kind.to_string(), Json::Int(*count as i64))).collect()),
+            "complete" => omitted.is_empty(),
+            "omitted" => Json::Arr(omitted),
+            "limits" => obj! {
+                "max_file_bytes" => limits.max_file_bytes as i64, "max_total_bytes" => limits.max_total_bytes as i64,
+            },
+            "remarks" => notes,
+        };
+        zip.add("finales-export.json", summary.to_pretty().as_bytes())?;
+        zip.add("README.md", readme.as_bytes())?;
+        Ok(zip.finish())
+    }
+}
+
+const NOT_INCLUDED: &str = r#"
+## Not included
+
+These attachments are not in this folder. They are still on the FINALES
+server; fetch them with `download_file` or from
+`/api/v1/attachments/<id>/content`.
+
+"#;
+
+/// Builds the upload for `scope` in one go, with the usual limits. For
+/// callers that have the store to themselves; a server uses [`prepare`]
+/// and finishes with the store unlocked.
 pub fn export(db: &Db, blobs: &Blobs, scope: &Scope, now: Timestamp) -> Result<Vec<u8>, String> {
+    prepare(db, blobs, scope, now, Limits::default())?.finish(blobs)
+}
+
+/// Writes the entries of the upload for `scope` and notes which
+/// attachments belong into it. Reads no file.
+pub fn prepare(db: &Db, blobs: &Blobs, scope: &Scope, now: Timestamp, limits: Limits) -> Result<Prepared, String> {
     // What to include: the named instances with the processes they called,
     // and every request they asked or answered.
     let mut instances: Vec<&Instance> = Vec::new();
@@ -1019,6 +1211,11 @@ pub fn export(db: &Db, blobs: &Blobs, scope: &Scope, now: Timestamp) -> Result<V
     let mut bundle = Bundle {
         db,
         blobs,
+        limits,
+        written: 0,
+        planned: 0,
+        pending: Vec::new(),
+        omitted: Vec::new(),
         zip: ZipWriter::new(now),
         package: Package { units: scope.units, ..Package::default() },
         counts: BTreeMap::new(),
@@ -1066,7 +1263,7 @@ pub fn export(db: &Db, blobs: &Blobs, scope: &Scope, now: Timestamp) -> Result<V
         }
     }
 
-    let Bundle { mut zip, package, counts, notes, .. } = bundle;
+    let Bundle { mut zip, package, counts, notes, pending, omitted, .. } = bundle;
     let schema = obj! {
         "definitions" => obj! {
             "name" => "FINALES",
@@ -1075,15 +1272,5 @@ pub fn export(db: &Db, blobs: &Blobs, scope: &Scope, now: Timestamp) -> Result<V
         },
     };
     zip.add(SCHEMA_FILE, schema.to_pretty().as_bytes())?;
-    let summary = obj! {
-        "format" => "finales-nomad-export/1",
-        "software" => concat!("finales-rs ", env!("CARGO_PKG_VERSION")),
-        "exported_at" => now.to_rfc3339(),
-        "units" => scope.units,
-        "entries" => Json::Obj(counts.iter().map(|(kind, count)| (kind.to_string(), Json::Int(*count as i64))).collect()),
-        "remarks" => notes,
-    };
-    zip.add("finales-export.json", summary.to_pretty().as_bytes())?;
-    zip.add("README.md", README.as_bytes())?;
-    Ok(zip.finish())
+    Ok(Prepared { zip, pending, omitted, counts, notes, limits, units: scope.units, now })
 }

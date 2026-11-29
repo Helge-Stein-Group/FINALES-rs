@@ -9,7 +9,7 @@ use crate::process::{self, Settings};
 use crate::store::Db;
 use finales_core::crypto::{self, hex_encode, uuid4};
 use finales_core::Timestamp;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -33,6 +33,25 @@ pub struct Config {
     pub access_log: bool,
     /// The largest file an upload in parts may grow to.
     pub max_file_bytes: u64,
+    // ---- storage, export and long-poll limits
+    /// How much one user may keep: the attachments they added plus the
+    /// uploads they have open. 0 is no limit. Administrators are exempt.
+    pub user_quota_bytes: u64,
+    /// How many uploads in parts one user may have open at a time.
+    /// 0 is no limit.
+    pub max_open_uploads_per_user: usize,
+    /// Attachments above this size are left out of a NOMAD export (and
+    /// listed there as left out).
+    pub export_max_file_bytes: u64,
+    /// A NOMAD export takes attachments until it holds this much.
+    pub export_max_total_bytes: u64,
+    /// How many requests of one user may wait in `GET /api/v1/changes` at
+    /// a time; further ones are answered without waiting.
+    pub max_long_polls_per_user: usize,
+    /// The same for all users together. Keep it below the number of
+    /// connections the server takes.
+    pub max_long_polls: usize,
+    // ---- end of storage, export and long-poll limits
     /// The server sits behind a reverse proxy that sets `X-Forwarded-For`;
     /// sign-in failures are then counted per address named there instead
     /// of per connecting address (which would be the proxy for everyone).
@@ -50,7 +69,15 @@ impl Default for Config {
             ui_dir: None,
             dump_key: None,
             access_log: false,
-            max_file_bytes: 64 * 1024 * 1024 * 1024,
+            max_file_bytes: 16 * 1024 * 1024 * 1024,
+            // ---- storage, export and long-poll limits
+            user_quota_bytes: 50 * 1024 * 1024 * 1024,
+            max_open_uploads_per_user: 8,
+            export_max_file_bytes: 256 * 1024 * 1024,
+            export_max_total_bytes: 1024 * 1024 * 1024,
+            max_long_polls_per_user: 6,
+            max_long_polls: 256,
+            // ---- end of storage, export and long-poll limits
             trusted_proxy: false,
         }
     }
@@ -130,6 +157,53 @@ impl Changes {
     }
 }
 
+/// Counts the requests that wait in `GET /api/v1/changes`. Each holds a
+/// thread and a connection, so there is a limit per user and one for all.
+#[derive(Default)]
+pub struct LongPolls {
+    /// All that wait, and how many of them for each user.
+    waiting: Mutex<(usize, HashMap<String, usize>)>,
+}
+
+/// One waiting request; dropping it gives the place back.
+pub struct LongPoll<'a> {
+    polls: &'a LongPolls,
+    user: String,
+}
+
+impl LongPolls {
+    /// A place to wait for `user`, unless `per_user` of theirs or `total`
+    /// of anybody's are taken.
+    pub fn enter(&self, user: &str, per_user: usize, total: usize) -> Option<LongPoll<'_>> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if waiting.0 >= total || waiting.1.get(user).is_some_and(|n| *n >= per_user) || per_user == 0 {
+            return None;
+        }
+        waiting.0 += 1;
+        *waiting.1.entry(user.to_string()).or_default() += 1;
+        Some(LongPoll { polls: self, user: user.to_string() })
+    }
+
+    /// How many requests wait: all, and those of `user`.
+    pub fn waiting(&self, user: &str) -> (usize, usize) {
+        let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        (waiting.0, waiting.1.get(user).copied().unwrap_or(0))
+    }
+}
+
+impl Drop for LongPoll<'_> {
+    fn drop(&mut self) {
+        let mut waiting = self.polls.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        waiting.0 = waiting.0.saturating_sub(1);
+        if let Some(count) = waiting.1.get_mut(&self.user) {
+            *count -= 1;
+            if *count == 0 {
+                waiting.1.remove(&self.user);
+            }
+        }
+    }
+}
+
 pub struct App {
     pub config: Config,
     /// The bytes of attachments.
@@ -139,6 +213,7 @@ pub struct App {
     db: Mutex<Db>,
     pub auth: Auth,
     pub changes: Changes,
+    pub long_polls: LongPolls,
     pub started: Timestamp,
 }
 
@@ -162,6 +237,7 @@ impl App {
             db: Mutex::new(db),
             auth,
             changes: Changes::default(),
+            long_polls: LongPolls::default(),
             started: Timestamp::now(),
         }))
     }
@@ -210,6 +286,8 @@ impl App {
         // What was written without waiting for the disk is confirmed here,
         // at most one tick later.
         self.lock().sync();
+        // Uploads nobody came back for; looks at the disk once an hour.
+        self.uploads.sweep_if_due();
         self.transact(|db| Ok(process::fire_due_timers(db, settings) + process::close_bidding(db, settings)))
             .unwrap_or(0)
     }

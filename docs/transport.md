@@ -59,6 +59,14 @@ data = tenant.request_and_wait("spectrum", ["raman"], parameters, qos="critical_
 Against a FINALES2 server, which has no such route, a tenant falls back to
 its pause.
 
+A waiting request holds a connection, so there is a limit: 6 waiting
+requests per user (one per open browser tab or tenant program is plenty)
+and 256 for all users together. A request beyond that is not refused. It
+is answered within a second with the current `seq`, exactly as if its
+time had run out, and the client asks again. Nothing is lost that way; a
+seventh tab is merely a second behind. The server settings are
+`max_long_polls_per_user` and `max_long_polls`.
+
 ### What it costs
 
 Measured on one machine (Apple silicon laptop, release build, store on
@@ -108,10 +116,47 @@ not match, the upload is not accepted.
 
 The result is an ordinary attachment: it belongs to a request, an
 instance or a task, appears under *Notes and files*, and is part of the
-run's record and of its NOMAD export. The limit is 64 GiB per file;
-`finales server start --max-file-gib <n>` changes it. Files are stored
-once by their SHA-256 under `<data dir>/blobs`. A server without a data
-directory keeps them in a temporary directory while it runs.
+run's record and, up to 256 MiB, of its NOMAD export (see
+[Export for NOMAD](nomad-export.md#large-files)). Files are stored once by
+their SHA-256 under `<data dir>/blobs`. A server without a data directory
+keeps them in a temporary directory while it runs.
+
+### How much the server keeps
+
+| Limit | Default | Server setting |
+|---|---|---|
+| One file | 16 GiB | `max_file_bytes` (`finales server start --max-file-gib <n>`) |
+| All files of one user | 50 GiB | `user_quota_bytes`; 0 for no limit |
+| Uploads one user has open at a time | 8 | `max_open_uploads_per_user`; 0 for no limit |
+
+What counts for a user is every attachment they added, at its full size
+even where two attachments share one stored file, plus their open
+uploads: for each the announced `size`, or what has arrived if that is
+more. Administrators have no quota. The quota is checked when a file is
+sent in one piece, when an upload begins (so give the `size`: an upload
+that will not fit is refused before the first byte), with every part,
+and on finishing. Whatever goes over a limit is answered with `413` and a
+sentence that names the limit. Removing attachments
+(`DELETE /api/v1/attachments/{id}`) or cancelling uploads makes room.
+
+Removing an attachment removes its file from the disk, unless another
+attachment has the same content. An upload nobody sends anything to for
+seven days is removed; the server looks for those when it starts and
+every hour.
+
+A file is synced to disk before its attachment is recorded, so an
+attachment the server lists has its bytes also after a power cut. The
+server cannot ask how much room the disk has left. If the disk is full a
+part is refused with `507`, nothing of that part is kept, and the upload
+can go on from the same offset once there is room; so watch the disk, or
+set the quota so that all users together fit.
+
+The data directory and everything in it (the store, `blobs/`,
+`uploads/`) can be read by the account the server runs as and nobody
+else: directories have mode 0700 and files 0600. A data directory from an
+older version that others could get into is closed when the server
+starts, which it says once on start. On Windows the files take the access
+rules of the folder the data directory is in.
 
 Reading goes in ranges:
 
