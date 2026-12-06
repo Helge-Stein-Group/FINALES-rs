@@ -16,7 +16,7 @@
 # (with a pull token from auth.docker.io and an Accept header for
 # application/vnd.oci.image.index.v1+json), or the "Index digest" shown on
 # Docker Hub, or `docker buildx imagetools inspect <image>:<tag>`.
-FROM rust:1-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS build
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 WORKDIR /src
 # The interface and the guide are compiled into the binary, so the build
 # needs them next to the crates.
